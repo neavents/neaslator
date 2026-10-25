@@ -35,9 +35,13 @@ public sealed class InboxLockReadInterceptor : DbCommandInterceptor
         return ValueTask.FromResult(result);
     }
 
+    // The context is read into a local rather than matched with "is not { } context": a pattern variable is definitely
+    // assigned only on the path the condition proves, so a mutation tool flipping || to && left it unassigned and the
+    // whole method failed to compile instead of being tested.
     private static void Forget(DbCommand command, CommandEventData eventData)
     {
-        if (eventData.Context is not { } context || !IsInboxLock(command)) return;
+        Microsoft.EntityFrameworkCore.DbContext? context = eventData.Context;
+        if (context is null || !IsInboxLock(command)) return;
         foreach (var entry in context.ChangeTracker.Entries<InboxState>().Where(e => e.State == Microsoft.EntityFrameworkCore.EntityState.Unchanged).ToList())
             entry.State = Microsoft.EntityFrameworkCore.EntityState.Detached;
     }
