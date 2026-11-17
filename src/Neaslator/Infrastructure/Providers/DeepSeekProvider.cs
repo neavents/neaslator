@@ -64,7 +64,7 @@ public sealed class DeepSeekProvider : ITranslationProvider
             ResponseFormat = new() { Type = "json_object" }
         };
 
-        HttpResponseMessage response;
+        HttpResponseMessage? response = null;
         try
         {
             response = await _http.PostAsJsonAsync("/chat/completions", chatRequest, cancellationToken);
@@ -73,6 +73,7 @@ public sealed class DeepSeekProvider : ITranslationProvider
         }
         catch (HttpRequestException ex)
         {
+            response?.Dispose();
             sw.Stop();
             activity?.AddEvent(new ActivityEvent("exception",
                 tags: new ActivityTagsCollection([
@@ -92,8 +93,35 @@ public sealed class DeepSeekProvider : ITranslationProvider
             };
         }
 
-        DeepSeekChatResponse? chatResponse = await response.Content
-            .ReadFromJsonAsync<DeepSeekChatResponse>(cancellationToken);
+        DeepSeekChatResponse? chatResponse;
+        using (response)
+        {
+            try
+            {
+                chatResponse = await response.Content
+                    .ReadFromJsonAsync<DeepSeekChatResponse>(cancellationToken);
+            }
+            catch (JsonException ex)
+            {
+                sw.Stop();
+                activity?.AddEvent(new ActivityEvent("exception",
+                    tags: new ActivityTagsCollection([
+                        new("exception.type", ex.GetType().FullName ?? ex.GetType().Name),
+                        new("exception.message", ex.Message)
+                    ])));
+                activity?.SetStatus(ActivityStatusCode.Error, $"JSON parse failed: {ex.Message}");
+                activity?.SetTag("neaslator.provider.latency_ms", sw.Elapsed.TotalMilliseconds);
+                return new TranslationBatchResult
+                {
+                    IsSuccess = false,
+                    Translations = [],
+                    TokenUsage = new(0, 0, 0),
+                    ErrorMessage = $"JSON parse failed: {ex.Message}",
+                    IsRetryable = true,
+                    Latency = sw.Elapsed
+                };
+            }
+        }
 
         sw.Stop();
 
@@ -183,8 +211,24 @@ public sealed class DeepSeekProvider : ITranslationProvider
         HashSet<long> seenHashes = new(items.Count);
         List<TranslatedUnit> translations = new(items.Count);
 
-        foreach (LlmTranslatedItem item in items)
+        foreach (LlmTranslatedItem? item in items)
         {
+            if (item is null)
+            {
+                const string errorMsg = "Null item in translation response";
+                activity?.SetStatus(ActivityStatusCode.Error, errorMsg);
+                activity?.AddEvent(new ActivityEvent("null_item"));
+                return new TranslationBatchResult
+                {
+                    IsSuccess = false,
+                    Translations = [],
+                    TokenUsage = tokenUsage,
+                    ErrorMessage = errorMsg,
+                    IsRetryable = true,
+                    Latency = sw.Elapsed
+                };
+            }
+
             if (!seenHashes.Add(item.Hash))
             {
                 string errorMsg = $"Duplicate hash {item.Hash} in response";

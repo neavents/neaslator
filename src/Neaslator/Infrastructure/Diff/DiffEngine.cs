@@ -45,7 +45,7 @@ public static class DiffEngine
         }
 
         Dictionary<Ulid, SectionSnapshot> previousSections =
-            previousSnapshot.Sections.ToDictionary(s => s.Id);
+            IndexById(previousSnapshot.Sections, s => s.Id);
 
         foreach (SectionSnapshot currentSection in currentSnapshot.Sections)
         {
@@ -71,7 +71,7 @@ public static class DiffEngine
             }
 
             Dictionary<Ulid, ItemSnapshot> previousItems =
-                prevSection.Items.ToDictionary(i => i.Id);
+                IndexById(prevSection.Items, i => i.Id);
 
             foreach (ItemSnapshot currentItem in currentSection.Items)
             {
@@ -101,7 +101,7 @@ public static class DiffEngine
                 }
 
                 Dictionary<Ulid, SubItemSnapshot> previousSubItems =
-                    prevItem.SubItems.ToDictionary(si => si.Id);
+                    IndexById(prevItem.SubItems, si => si.Id);
 
                 foreach (SubItemSnapshot currentSubItem in currentItem.SubItems)
                 {
@@ -190,14 +190,14 @@ public static class DiffEngine
     /// </remarks>
     private static void AddModifierUnits(List<TranslationUnit> units, MenuSnapshot current, MenuSnapshot? previous)
     {
-        Dictionary<Ulid, ModifierGroupSnapshot> previousGroups = (previous?.ModifierGroups ?? []).ToDictionary(g => g.Id);
+        Dictionary<Ulid, ModifierGroupSnapshot> previousGroups = IndexById(previous?.ModifierGroups ?? [], g => g.Id);
 
         foreach (ModifierGroupSnapshot group in current.ModifierGroups)
         {
             previousGroups.TryGetValue(group.Id, out ModifierGroupSnapshot? previousGroup);
             AddModifierUnitIfChanged(units, group.Name, previousGroup?.Name, TranslationUnitType.ModifierGroupName, group.Id);
 
-            Dictionary<Ulid, ModifierOptionSnapshot> previousOptions = (previousGroup?.Options ?? []).ToDictionary(o => o.Id);
+            Dictionary<Ulid, ModifierOptionSnapshot> previousOptions = IndexById(previousGroup?.Options ?? [], o => o.Id);
             foreach (ModifierOptionSnapshot option in group.Options)
             {
                 previousOptions.TryGetValue(option.Id, out ModifierOptionSnapshot? previousOption);
@@ -224,9 +224,19 @@ public static class DiffEngine
         });
     }
 
+    private static Dictionary<Ulid, T> IndexById<T>(IEnumerable<T> items, Func<T, Ulid> keySelector)
+    {
+        Dictionary<Ulid, T> map = [];
+        foreach (T item in items)
+            map[keySelector(item)] = item;
+        return map;
+    }
+
     private static void AddSectionUnit(List<TranslationUnit> units, SectionSnapshot section)
     {
         string normalized = TextNormalizer.Normalize(section.Name);
+        if (normalized.Length == 0)
+            return;
         units.Add(new TranslationUnit
         {
             SourceHash = TranslationHasher.ComputeHash(normalized),
@@ -248,6 +258,8 @@ public static class DiffEngine
     private static void AddNameUnit(List<TranslationUnit> units, ItemSnapshot item, Ulid sectionId)
     {
         string normalized = TextNormalizer.Normalize(item.Name);
+        if (normalized.Length == 0)
+            return;
         units.Add(new TranslationUnit
         {
             SourceHash = TranslationHasher.ComputeHash(normalized),
@@ -284,6 +296,8 @@ public static class DiffEngine
     private static void AddSubItemNameUnit(List<TranslationUnit> units, SubItemSnapshot subItem, Ulid sectionId)
     {
         string normalized = TextNormalizer.Normalize(subItem.Name);
+        if (normalized.Length == 0)
+            return;
         units.Add(new TranslationUnit
         {
             SourceHash = TranslationHasher.ComputeHash(normalized),

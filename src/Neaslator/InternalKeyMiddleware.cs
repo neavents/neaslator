@@ -76,7 +76,8 @@ public sealed class InternalKeyMiddleware
             return;
         }
 
-        string? presented = context.Request.Headers[HeaderName].FirstOrDefault();
+        Microsoft.Extensions.Primitives.StringValues values = context.Request.Headers[HeaderName];
+        string? presented = values.Count == 1 ? values[0] : null;
 
         if (!CryptographicEquals(presented, _expectedKey))
         {

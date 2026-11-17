@@ -15,9 +15,11 @@ public sealed record GatewayCaller(Ulid? TenantId, bool IsPlatformAdmin, bool Is
     public static GatewayCaller From(HttpRequest request)
     {
         bool isServiceCall = !request.Headers.ContainsKey("X-User-Id");
-        Ulid? tenantId = Ulid.TryParse(request.Headers["X-Tenant-Id"].FirstOrDefault(), out Ulid parsed) ? parsed : null;
-        bool isPlatformAdmin = string.Equals(
-            request.Headers["X-Account-Role"].FirstOrDefault(), PlatformAdminRole, StringComparison.OrdinalIgnoreCase);
+        Microsoft.Extensions.Primitives.StringValues tenantValues = request.Headers["X-Tenant-Id"];
+        Ulid? tenantId = tenantValues.Count == 1 && Ulid.TryParse(tenantValues[0], out Ulid parsed) ? parsed : null;
+        Microsoft.Extensions.Primitives.StringValues roleValues = request.Headers["X-Account-Role"];
+        bool isPlatformAdmin = roleValues.Count == 1 && string.Equals(
+            roleValues[0], PlatformAdminRole, StringComparison.OrdinalIgnoreCase);
 
         return new GatewayCaller(tenantId, isPlatformAdmin, isServiceCall);
     }

@@ -29,13 +29,16 @@ public static class RetryEndpoint
         if (!Ulid.TryParse(menuId, out Ulid parsedMenuId))
             return Results.BadRequest(new { error = "Invalid menu ID format" });
 
-        if (string.IsNullOrWhiteSpace(request.SourceLanguageCode))
+        if (string.IsNullOrWhiteSpace(request.SourceLanguageCode)
+            || InputGuard.ContainsDisallowedControlChars(request.SourceLanguageCode))
             return Results.BadRequest(new { error = "SourceLanguageCode is required" });
 
-        if (string.IsNullOrWhiteSpace(request.VenueType))
+        if (string.IsNullOrWhiteSpace(request.VenueType)
+            || InputGuard.ContainsDisallowedControlChars(request.VenueType))
             return Results.BadRequest(new { error = "VenueType is required" });
 
-        if (string.IsNullOrWhiteSpace(request.CuisineType))
+        if (string.IsNullOrWhiteSpace(request.CuisineType)
+            || InputGuard.ContainsDisallowedControlChars(request.CuisineType))
             return Results.BadRequest(new { error = "CuisineType is required" });
 
         var snapshot = await db.MenuPublishSnapshots

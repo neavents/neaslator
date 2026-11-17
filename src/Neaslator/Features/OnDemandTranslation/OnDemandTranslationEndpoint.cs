@@ -35,25 +35,34 @@ public static class OnDemandTranslationEndpoint
         activity?.SetTag("neaslator.on_demand.venue_type", request.VenueType ?? "General");
         activity?.SetTag("neaslator.on_demand.cuisine_type", request.CuisineType ?? "General");
 
-        if (string.IsNullOrWhiteSpace(request.Text))
+        if (string.IsNullOrWhiteSpace(request.Text)
+            || InputGuard.ContainsDisallowedControlChars(request.Text, allowTabAndNewline: true))
         {
             activity?.SetStatus(ActivityStatusCode.Error, "Text is required");
             return Results.BadRequest(new { error = "Text is required" });
         }
 
-        if (string.IsNullOrWhiteSpace(request.SourceLanguageCode))
+        if (string.IsNullOrWhiteSpace(request.SourceLanguageCode)
+            || InputGuard.ContainsDisallowedControlChars(request.SourceLanguageCode))
         {
             activity?.SetStatus(ActivityStatusCode.Error, "SourceLanguageCode is required");
             return Results.BadRequest(new { error = "SourceLanguageCode is required" });
         }
 
-        if (string.IsNullOrWhiteSpace(request.TargetLanguageCode))
+        if (string.IsNullOrWhiteSpace(request.TargetLanguageCode)
+            || InputGuard.ContainsDisallowedControlChars(request.TargetLanguageCode))
         {
             activity?.SetStatus(ActivityStatusCode.Error, "TargetLanguageCode is required");
             return Results.BadRequest(new { error = "TargetLanguageCode is required" });
         }
 
         string normalized = TextNormalizer.Normalize(request.Text);
+        if (normalized.Length == 0)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, "Text is required");
+            return Results.BadRequest(new { error = "Text is required" });
+        }
+
         long hash = TranslationHasher.ComputeHash(normalized);
 
         activity?.SetTag("neaslator.on_demand.source_hash", hash);
@@ -158,19 +167,28 @@ public static class OnDemandTranslationEndpoint
             return Results.BadRequest(new { error = ex.Message });
         }
 
-        if (!result.IsSuccess)
+        if (!result.IsSuccess || result.Translations.Count == 0)
         {
-            activity?.SetStatus(ActivityStatusCode.Error, result.ErrorMessage);
+            string failureReason = result.ErrorMessage ?? "Translation provider returned no translations";
+            activity?.SetStatus(ActivityStatusCode.Error, failureReason);
             NeaslatorMetrics.OnDemandRequestsTotal.Add(1, new KeyValuePair<string, object?>("source", "error"));
-            return Results.BadRequest(new { error = result.ErrorMessage });
+            return Results.BadRequest(new { error = failureReason });
         }
 
         TranslatedUnit translated = result.Translations[0];
+        string translatedName = translated.TranslatedName.Replace("\0", string.Empty);
+        if (string.IsNullOrWhiteSpace(translatedName))
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, "Translation provider returned empty translation");
+            NeaslatorMetrics.OnDemandRequestsTotal.Add(1, new KeyValuePair<string, object?>("source", "error"));
+            return Results.BadRequest(new { error = "Translation provider returned empty translation" });
+        }
+
         await cache.StoreAsync(
             hash, normalized,
             request.SourceLanguageCode,
             request.TargetLanguageCode,
-            translated.TranslatedName,
+            translatedName,
             result.ProviderTier,
             result.ProviderName,
             translated.ConfidenceScore,
@@ -189,7 +207,7 @@ public static class OnDemandTranslationEndpoint
             new KeyValuePair<string, object?>("source", "provider"));
 
         return Results.Ok(new OnDemandTranslationResponse(
-            translated.TranslatedName,
+            translatedName,
             "provider",
             (int)result.Latency.TotalMilliseconds));
         }
