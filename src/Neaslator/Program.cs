@@ -1,7 +1,10 @@
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Neaslator.Features.TranslateMenu;
+using Neaslator.Infrastructure.Access;
+using Neaslator.Infrastructure.Auth;
 using Neaslator.Infrastructure.Cache;
 using Neaslator.Infrastructure.MenuData;
 using Neaslator.Infrastructure.Providers;
@@ -250,6 +253,37 @@ builder.Services.AddHttpClient<Neaslator.Infrastructure.LanguagePolicy.ITranslat
 // Garnet speaks the Redis protocol and is already a dependency, so the backplane costs
 // nothing new to run. The channel prefix keeps it off media-service's traffic on the same
 // instance; without one, two services' SignalR messages share a namespace.
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<HubTokenValidator>();
+builder.Services
+    .AddAuthentication(NeaslatorAuthenticationDefaults.SchemeName)
+    .AddScheme<AuthenticationSchemeOptions, NeaslatorAuthenticationHandler>(
+        NeaslatorAuthenticationDefaults.SchemeName, _ => { });
+builder.Services.AddAuthorization();
+
+builder.Services.AddHttpClient(IdentityVenueClient.HttpClientName, client =>
+{
+    if (builder.Configuration["IdentityService:BaseUrl"] is { Length: > 0 } identity)
+        client.BaseAddress = new Uri(identity);
+    client.Timeout = TimeSpan.FromSeconds(5);
+
+    if ((builder.Configuration["IdentityService:InternalApiKey"] ?? builder.Configuration["MenuService:InternalApiKey"]) is { Length: > 0 } key)
+        client.DefaultRequestHeaders.Add("X-Api-Key", key);
+});
+builder.Services.AddScoped<IIdentityVenueClient>(sp =>
+{
+    HttpClient client = sp.GetRequiredService<IHttpClientFactory>().CreateClient(IdentityVenueClient.HttpClientName);
+    return new IdentityVenueClient(client, sp.GetRequiredService<ILogger<IdentityVenueClient>>());
+});
+builder.Services.AddSingleton(sp =>
+{
+    IHttpClientFactory factory = sp.GetRequiredService<IHttpClientFactory>();
+    return new AccessSnapshotClient(
+        sp.GetService<IConnectionMultiplexer>(),
+        IdentityVenueClient.SnapshotFallback(factory));
+});
+builder.Services.AddScoped<ITranslationGroupAuthorizer, TranslationGroupAuthorizer>();
+
 builder.Services.AddSignalR()
     .AddStackExchangeRedis(
         builder.Configuration.GetConnectionString("Garnet") ?? "localhost:6379",
@@ -296,6 +330,9 @@ app.UseSerilogRequestLogging();
 // enforced nothing before, and its container publishes a port. See InternalKeyMiddleware.
 app.UseMiddleware<Neaslator.InternalKeyMiddleware>();
 
+app.UseAuthentication();
+app.UseAuthorization();
+
 app.MapOpenApi();
 app.MapHub<TranslationHub>("/hubs/translation");
 
@@ -323,3 +360,5 @@ app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = static
 app.MapGet("/", () => Results.Ok(new { service = "neaslator", status = "running" }));
 
 app.Run();
+
+public partial class Program;

@@ -1,5 +1,7 @@
+using System.Reflection;
 using ArchUnitNET.Loader;
 using ArchUnitNET.xUnit;
+using Microsoft.AspNetCore.SignalR;
 using Neaslator.Domain.Entities;
 using static ArchUnitNET.Fluent.ArchRuleDefinition;
 
@@ -71,5 +73,38 @@ public sealed class ArchitectureTests
         Classes().That().ResideInNamespace("Neaslator.Persistence.Configurations")
             .Should().BeSealed()
             .Check(Architecture);
+    }
+
+    [Fact]
+    public void SignalRHubs_AreSealed()
+    {
+        Classes().That().AreAssignableTo(typeof(Hub))
+            .Should().BeSealed()
+            .Check(Architecture);
+    }
+
+    [Fact]
+    public void Every_PersistedAndDomainTimestamp_IsDateTimeOffset()
+    {
+        Assembly assembly = typeof(TranslationMemoryEntry).Assembly;
+        List<string> offenders = [];
+
+        foreach (System.Type type in assembly.GetTypes())
+        {
+            if (type.Namespace?.StartsWith("Neaslator", StringComparison.Ordinal) != true
+                || type.Namespace.Contains(".Migrations", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            foreach (PropertyInfo prop in type.GetProperties(
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+            {
+                if (prop.PropertyType == typeof(DateTime) || prop.PropertyType == typeof(DateTime?))
+                    offenders.Add($"{type.FullName}.{prop.Name}");
+            }
+        }
+
+        Assert.Empty(offenders);
     }
 }
