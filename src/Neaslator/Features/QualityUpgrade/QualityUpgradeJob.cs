@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Neaslator.Domain.Entities;
+using Neaslator.Domain.Enums;
 using Neaslator.Infrastructure.Cache;
 using Neaslator.Infrastructure.Providers;
 using Neaslator.Observability;
@@ -10,14 +11,24 @@ namespace Neaslator.Features.QualityUpgrade;
 
 public sealed class QualityUpgradeJob : BackgroundService
 {
+    private const int MaxBatchSize = 20;
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<QualityUpgradeJob> _logger;
+    private readonly TimeProvider _timeProvider;
+    private readonly QualityUpgradeTracker? _tracker;
     private static readonly TimeSpan _interval = TimeSpan.FromHours(6);
 
-    public QualityUpgradeJob(IServiceScopeFactory scopeFactory, ILogger<QualityUpgradeJob> logger)
+    public QualityUpgradeJob(
+        IServiceScopeFactory scopeFactory,
+        ILogger<QualityUpgradeJob> logger,
+        TimeProvider? timeProvider = null,
+        QualityUpgradeTracker? tracker = null)
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _tracker = tracker;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -26,7 +37,7 @@ public sealed class QualityUpgradeJob : BackgroundService
         {
             try
             {
-                await Task.Delay(_interval, stoppingToken);
+                await Task.Delay(_interval, _timeProvider, stoppingToken);
                 await UpgradeDegradedEntries(stoppingToken);
             }
             catch (OperationCanceledException)
@@ -35,6 +46,7 @@ public sealed class QualityUpgradeJob : BackgroundService
             }
             catch (Exception ex)
             {
+                _tracker?.MarkFailed(ex.Message);
                 _logger.LogError(ex, "Quality upgrade job failed");
             }
         }
@@ -49,25 +61,13 @@ public sealed class QualityUpgradeJob : BackgroundService
         var db = scope.ServiceProvider.GetRequiredService<NeaslatorDbContext>();
         var router = scope.ServiceProvider.GetRequiredService<ITranslationRouter>();
         var cache = scope.ServiceProvider.GetRequiredService<ITranslationCache>();
-
-        // One replica upgrades. Every replica used to: each selected the same five hundred oldest
-        // degraded entries and re-translated all of them, so the provider bill and the provider
-        // QUOTA both multiplied by the replica count. DeepSeek already exhausts partway through a
-        // large run, which makes spending it several times over on identical work the difference
-        // between a sweep that finishes and one that never does.
-        //
-        // Non-blocking: the sweep runs again on its own interval, so a replica that loses should
-        // do nothing rather than queue up and fire the moment the lock frees.
-        // GetService, not GetRequiredService: the in-memory contexts the unit tests use are not
-        // relational, and the helper runs the work unguarded there because a private in-process
-        // store has nothing to contend with. A relational context with no PostgresDirect is a
-        // wiring mistake and throws inside the helper rather than silently sweeping on every pod.
+        var translationLock = scope.ServiceProvider.GetService<DistributedTranslationLock>();
         var direct = scope.ServiceProvider.GetService<PostgresDirect>();
 
         bool ran = await db.TryRunWithAdvisoryLockAsync(
             direct,
             "neaslator:quality-upgrade",
-            token => UpgradeDegradedEntriesCoreAsync(db, router, cache, activity, startTicks, token),
+            token => UpgradeDegradedEntriesCoreAsync(db, router, cache, translationLock, activity, startTicks, token),
             _logger,
             ct);
 
@@ -82,12 +82,16 @@ public sealed class QualityUpgradeJob : BackgroundService
         NeaslatorDbContext db,
         ITranslationRouter router,
         ITranslationCache cache,
+        DistributedTranslationLock? translationLock,
         Activity? activity,
         long startTicks,
         CancellationToken ct)
     {
+        _tracker?.MarkStarted();
+        activity?.AddEvent(new ActivityEvent("quality_upgrade_started"));
+
         List<TranslationMemoryEntry> degraded = await db.TranslationMemory
-            .Where(e => e.ProviderTier > Domain.Enums.TranslationProviderTier.Primary)
+            .Where(e => e.ProviderTier > TranslationProviderTier.Primary)
             .OrderBy(e => e.UpdatedAt)
             .Take(500)
             .AsNoTracking()
@@ -100,6 +104,7 @@ public sealed class QualityUpgradeJob : BackgroundService
         {
             activity?.SetTag("neaslator.quality.result", "no_degraded_entries");
             activity?.AddEvent(new ActivityEvent("no_degraded_entries"));
+            _tracker?.MarkCompleted(0, 0, 0);
             _logger.LogInformation("No degraded translations to upgrade");
             return;
         }
@@ -123,62 +128,90 @@ public sealed class QualityUpgradeJob : BackgroundService
 
             try
             {
-                TranslationBatchRequest request = new()
+                int groupUpgraded = 0;
+                bool anyChunkFailed = false;
+
+                foreach (TranslationMemoryEntry[] chunk in group.Chunk(MaxBatchSize))
                 {
-                    SourceLanguageCode = group.Key.SourceLanguageCode,
-                    TargetLanguageCode = group.Key.TargetLanguageCode,
-                    VenueType = "General",
-                    CuisineType = "General",
-                    SectionName = "Menu",
-                    Items = group.Select(e => new TranslationBatchItem
+                    TranslationBatchRequest request = new()
                     {
-                        SourceHash = e.SourceHash,
-                        Name = e.NormalizedSourceText,
-                        Description = null
-                    }).ToList()
-                };
+                        SourceLanguageCode = group.Key.SourceLanguageCode,
+                        TargetLanguageCode = group.Key.TargetLanguageCode,
+                        VenueType = "General",
+                        CuisineType = "General",
+                        SectionName = "Menu",
+                        Items = chunk.Select(e => new TranslationBatchItem
+                        {
+                            SourceHash = e.SourceHash,
+                            Name = e.NormalizedSourceText,
+                            Description = null
+                        }).ToList()
+                    };
 
-                TranslationBatchResult result = await router.TranslateAsync(request, ct);
+                    TranslationBatchResult result = await router.TranslateAsync(request, ct);
 
-                groupActivity?.SetTag("neaslator.quality.batch_success", result.IsSuccess);
-                groupActivity?.SetTag("neaslator.quality.provider", result.ProviderName);
-                groupActivity?.SetTag("neaslator.quality.input_tokens", result.TokenUsage.InputTokens);
-                groupActivity?.SetTag("neaslator.quality.output_tokens", result.TokenUsage.OutputTokens);
+                    groupActivity?.SetTag("neaslator.quality.batch_success", result.IsSuccess);
+                    groupActivity?.SetTag("neaslator.quality.provider", result.ProviderName);
+                    groupActivity?.SetTag("neaslator.quality.input_tokens", result.TokenUsage.InputTokens);
+                    groupActivity?.SetTag("neaslator.quality.output_tokens", result.TokenUsage.OutputTokens);
 
-                if (result.IsSuccess)
-                {
-                    int groupUpgraded = 0;
+                    if (!result.IsSuccess)
+                    {
+                        anyChunkFailed = true;
+                        groupActivity?.SetStatus(ActivityStatusCode.Error, result.ErrorMessage);
+                        NeaslatorMetrics.QualityUpgradeFailures.Add(1,
+                            new("target_language", group.Key.TargetLanguageCode),
+                            new("error", result.ErrorMessage ?? "unknown"));
+                        continue;
+                    }
+
                     foreach (TranslatedUnit translated in result.Translations)
                     {
-                        TranslationMemoryEntry? sourceEntry = group.FirstOrDefault(e => e.SourceHash == translated.SourceHash);
+                        TranslationMemoryEntry? sourceEntry = chunk.FirstOrDefault(e => e.SourceHash == translated.SourceHash);
                         if (sourceEntry is null) continue;
 
-                        await cache.StoreAsync(
+                        // Do not falsely promote a fallback/degraded result to Primary or overwrite an equal/better tier.
+                        if (result.ProviderTier >= sourceEntry.ProviderTier)
+                            continue;
+
+                        TranslationProviderTier targetTier = result.ProviderTier;
+                        string providerTag = targetTier == TranslationProviderTier.Primary
+                            ? "quality_upgrade"
+                            : result.ProviderName;
+
+                        await StoreWithLockAsync(
+                            cache,
+                            translationLock,
                             translated.SourceHash,
                             sourceEntry.NormalizedSourceText,
                             group.Key.SourceLanguageCode,
                             group.Key.TargetLanguageCode,
                             translated.TranslatedName,
-                            Domain.Enums.TranslationProviderTier.Primary,
-                            "quality_upgrade",
+                            targetTier,
+                            providerTag,
                             translated.ConfidenceScore,
                             ct);
+
+                        groupActivity?.AddEvent(new ActivityEvent("quality_upgrade_entry_upgraded",
+                            tags: new ActivityTagsCollection([
+                                new("source_hash", translated.SourceHash),
+                                new("target_language", group.Key.TargetLanguageCode),
+                                new("new_tier", targetTier.ToString())
+                            ])));
                         groupUpgraded++;
                     }
+                }
 
+                if (groupUpgraded > 0)
+                {
                     upgradedCount += groupUpgraded;
                     groupActivity?.SetTag("neaslator.quality.group_upgraded", groupUpgraded);
                     NeaslatorMetrics.QualityUpgradeEntriesUpgraded.Add(groupUpgraded,
                         new KeyValuePair<string, object?>("target_language", group.Key.TargetLanguageCode));
                 }
-                else
-                {
+
+                if (anyChunkFailed && groupUpgraded == 0)
                     failedGroupCount++;
-                    groupActivity?.SetStatus(ActivityStatusCode.Error, result.ErrorMessage);
-                    NeaslatorMetrics.QualityUpgradeFailures.Add(1,
-                        new("target_language", group.Key.TargetLanguageCode),
-                        new("error", result.ErrorMessage ?? "unknown"));
-                }
             }
             catch (Exception ex)
             {
@@ -200,11 +233,70 @@ public sealed class QualityUpgradeJob : BackgroundService
         activity?.SetTag("neaslator.quality.upgraded", upgradedCount);
         activity?.SetTag("neaslator.quality.failed_groups", failedGroupCount);
         activity?.SetTag("neaslator.quality.duration_seconds", durationSeconds);
+        activity?.AddEvent(new ActivityEvent("quality_upgrade_completed",
+            tags: new ActivityTagsCollection([
+                new("scanned", degraded.Count),
+                new("upgraded", upgradedCount),
+                new("failed_groups", failedGroupCount)
+            ])));
 
         if (failedGroupCount > 0 && upgradedCount == 0)
             activity?.SetStatus(ActivityStatusCode.Error, "All quality upgrade groups failed");
 
+        _tracker?.MarkCompleted(degraded.Count, upgradedCount, failedGroupCount);
         _logger.LogInformation("Quality upgrade completed: {Count} entries upgraded, {Failed} groups failed in {Duration:F1}s",
             upgradedCount, failedGroupCount, durationSeconds);
+    }
+
+    private static async Task StoreWithLockAsync(
+        ITranslationCache cache,
+        DistributedTranslationLock? translationLock,
+        long sourceHash,
+        string normalizedSourceText,
+        string sourceLanguageCode,
+        string targetLanguageCode,
+        string translatedText,
+        TranslationProviderTier targetTier,
+        string providerName,
+        float confidenceScore,
+        CancellationToken ct)
+    {
+        if (translationLock is null)
+        {
+            await cache.StoreAsync(
+                sourceHash,
+                normalizedSourceText,
+                sourceLanguageCode,
+                targetLanguageCode,
+                translatedText,
+                targetTier,
+                providerName,
+                confidenceScore,
+                ct);
+            return;
+        }
+
+        LockResult lease = await translationLock.TryAcquireAsync(sourceHash, targetLanguageCode, ct);
+        if (lease.Outcome == LockOutcome.ResolvedByPeer)
+            return;
+
+        try
+        {
+            await cache.StoreAsync(
+                sourceHash,
+                normalizedSourceText,
+                sourceLanguageCode,
+                targetLanguageCode,
+                translatedText,
+                targetTier,
+                providerName,
+                confidenceScore,
+                ct);
+        }
+        finally
+        {
+            if (lease.LockKey is { } key && lease.LockValue is { } value)
+                await translationLock.ReleaseAsync(key, value);
+        }
     }
 }

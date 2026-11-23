@@ -25,6 +25,13 @@ public static class NeaslatorMetrics
         Meter.CreateCounter<long>("neaslator.provider.fallbacks_total", "{fallbacks}", "Provider fallback events");
     public static readonly Counter<double> ProviderCostEstimateCents =
         Meter.CreateCounter<double>("neaslator.provider.cost_estimate_cents", "cents", "Cost estimate based on token counts and per-provider pricing");
+    public static readonly Counter<long> ProviderCircuitStateChanges =
+        Meter.CreateCounter<long>("neaslator.provider.circuit_state_changes_total", "{transitions}", "Provider circuit breaker state transitions");
+
+    public static readonly Counter<long> OnDemandRateLimitedTotal =
+        Meter.CreateCounter<long>("neaslator.on_demand.rate_limited_total", "{requests}", "On-demand translation requests rejected by per-tenant rate limiter");
+    public static readonly Counter<long> OnDemandPayloadRejectedTotal =
+        Meter.CreateCounter<long>("neaslator.on_demand.payload_rejected_total", "{requests}", "On-demand translation requests rejected due to payload size limit");
 
     public static readonly Histogram<double> SagaDurationSeconds =
         Meter.CreateHistogram<double>("neaslator.saga.duration_seconds", "s", "End-to-end saga duration in seconds");

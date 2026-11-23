@@ -16,12 +16,14 @@ using Polly.Timeout;
 using Serilog;
 using StackExchange.Redis;
 using Neaslator.Infrastructure.Notifications;
+using Neaslator.Features.Admin;
 using Neaslator.Features.QualityUpgrade;
 using Neaslator.Features.OnDemandTranslation;
 using Neaslator.Features.TranslationStatus;
 using Neaslator.Features.RetryFailedTranslations;
 using Neaslator.Features.ProviderHealth;
 using Neaslator.Features.TranslationMemoryStats;
+using Polly.CircuitBreaker;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 
@@ -56,48 +58,119 @@ builder.Services.AddScoped<ITranslationCache>(sp => sp.GetRequiredService<Transl
 builder.Services.AddSingleton<DistributedTranslationLock>();
 
 builder.Services.Configure<DeepSeekOptions>(builder.Configuration.GetSection("Neaslator:Providers:DeepSeek"));
-builder.Services.AddHttpClient<ITranslationProvider, DeepSeekProvider>(client =>
+builder.Services.PostConfigure<DeepSeekOptions>(opts =>
 {
-    client.BaseAddress = new Uri("https://api.deepseek.com/v1");
-    client.DefaultRequestHeaders.Add("Authorization",
-        $"Bearer {Environment.GetEnvironmentVariable("NEASLATOR_DEEPSEEK_API_KEY")}");
+    if (string.IsNullOrWhiteSpace(opts.ApiKey))
+        opts.ApiKey = Environment.GetEnvironmentVariable("NEASLATOR_DEEPSEEK_API_KEY");
 });
 
-// Typed on TranslationBatchResult, which is the whole reason the retry now does anything.
-//
-// A bare ResiliencePipeline retries thrown exceptions. The provider does not throw for the failure
-// that actually occurs in production: a model response in an envelope we did not expect comes back
-// as IsSuccess = false. So this looked like two retries with exponential backoff and was, for the
-// dominant failure mode, no retry at all — one bad response permanently failed that language.
-//
-// ShouldHandle below covers exactly the outcomes a second attempt can fix. A malformed response is
-// nondeterministic — the same call succeeded ~92% of the time when measured against the live API —
-// so retrying converts most of those failures into translations.
-builder.Services.AddKeyedSingleton<ResiliencePipeline<TranslationBatchResult>>("provider-pipeline", (sp, key) =>
-    new ResiliencePipelineBuilder<TranslationBatchResult>()
-        .AddRetry(new RetryStrategyOptions<TranslationBatchResult>
-        {
-            MaxRetryAttempts = 2,
-            BackoffType = DelayBackoffType.Exponential,
-            UseJitter = true,
-            ShouldHandle = new PredicateBuilder<TranslationBatchResult>()
-                .Handle<Exception>(ex => ex is not OperationCanceledException)
-                .HandleResult(static result => !result.IsSuccess && result.IsRetryable)
-        })
-        .AddTimeout(new TimeoutStrategyOptions
-        {
-            Timeout = TimeSpan.FromSeconds(60)
-        })
-        .Build());
-
-builder.Services.AddScoped<TranslationRouter>(sp =>
+builder.Services.Configure<GeminiOptions>(builder.Configuration.GetSection("Neaslator:Providers:Gemini"));
+builder.Services.PostConfigure<GeminiOptions>(opts =>
 {
-    ITranslationProvider provider = sp.GetRequiredService<ITranslationProvider>();
-    ResiliencePipeline<TranslationBatchResult> pipeline =
-        sp.GetRequiredKeyedService<ResiliencePipeline<TranslationBatchResult>>("provider-pipeline");
-    ProviderRegistration[] registrations = [new() { Provider = provider, Pipeline = pipeline }];
-    return new TranslationRouter(registrations, sp.GetRequiredService<ILogger<TranslationRouter>>());
+    if (string.IsNullOrWhiteSpace(opts.ApiKey))
+        opts.ApiKey = Environment.GetEnvironmentVariable("NEASLATOR_GEMINI_API_KEY");
 });
+
+builder.Services.Configure<OpenAiOptions>(builder.Configuration.GetSection("Neaslator:Providers:OpenAI"));
+builder.Services.PostConfigure<OpenAiOptions>(opts =>
+{
+    if (string.IsNullOrWhiteSpace(opts.ApiKey))
+        opts.ApiKey = Environment.GetEnvironmentVariable("NEASLATOR_OPENAI_API_KEY");
+});
+
+builder.Services.Configure<OnDemandTranslationOptions>(builder.Configuration.GetSection("Neaslator:OnDemand"));
+builder.Services.AddSingleton<TenantOnDemandRateLimiter>();
+
+builder.Services.AddHttpClient<DeepSeekProvider>((sp, client) =>
+{
+    DeepSeekOptions opts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<DeepSeekOptions>>().Value;
+    string baseUrl = string.IsNullOrWhiteSpace(opts.BaseUrl) ? DeepSeekOptions.DefaultBaseUrl : opts.BaseUrl;
+    client.BaseAddress = new Uri(baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/");
+    if (!string.IsNullOrWhiteSpace(opts.ApiKey))
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", opts.ApiKey);
+});
+
+builder.Services.AddHttpClient<GeminiProvider>((sp, client) =>
+{
+    GeminiOptions opts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<GeminiOptions>>().Value;
+    string baseUrl = string.IsNullOrWhiteSpace(opts.BaseUrl) ? GeminiOptions.DefaultBaseUrl : opts.BaseUrl;
+    client.BaseAddress = new Uri(baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/");
+});
+
+builder.Services.AddHttpClient<OpenAiProvider>((sp, client) =>
+{
+    OpenAiOptions opts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<OpenAiOptions>>().Value;
+    string baseUrl = string.IsNullOrWhiteSpace(opts.BaseUrl) ? OpenAiOptions.DefaultBaseUrl : opts.BaseUrl;
+    client.BaseAddress = new Uri(baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/");
+});
+
+builder.Services.AddTransient<ITranslationProvider>(sp => sp.GetRequiredService<DeepSeekProvider>());
+
+builder.Services.AddSingleton<ProviderHealthRegistry>(sp =>
+{
+    TimeProvider clock = sp.GetRequiredService<TimeProvider>();
+    var registry = new ProviderHealthRegistry(clock);
+    DeepSeekOptions ds = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<DeepSeekOptions>>().Value;
+    GeminiOptions gm = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<GeminiOptions>>().Value;
+    OpenAiOptions oa = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<OpenAiOptions>>().Value;
+
+    registry.Register("deepseek", ds.Tier, ds.Model, !string.IsNullOrWhiteSpace(ds.ApiKey) || !string.Equals(ds.BaseUrl.TrimEnd('/'), DeepSeekOptions.DefaultBaseUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase),
+        sp.GetRequiredKeyedService<CircuitBreakerStateProvider>("deepseek-cb"));
+    registry.Register("gemini", gm.Tier, gm.Model, gm.IsConfigured,
+        sp.GetRequiredKeyedService<CircuitBreakerStateProvider>("gemini-cb"));
+    registry.Register("openai", oa.Tier, oa.Model, oa.IsConfigured,
+        sp.GetRequiredKeyedService<CircuitBreakerStateProvider>("openai-cb"));
+    return registry;
+});
+
+foreach (string providerKey in new[] { "deepseek", "gemini", "openai" })
+{
+    string key = providerKey;
+    builder.Services.AddKeyedSingleton($"{key}-cb", new CircuitBreakerStateProvider());
+    builder.Services.AddKeyedSingleton<ResiliencePipeline<TranslationBatchResult>>($"{key}-pipeline", (sp, _) =>
+        ProviderResilienceFactory.CreatePipeline(
+            key,
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredKeyedService<CircuitBreakerStateProvider>($"{key}-cb"),
+            sp.GetRequiredService<ILoggerFactory>().CreateLogger($"Neaslator.Providers.{key}")));
+}
+
+builder.Services.AddScoped<IReadOnlyList<ProviderRegistration>>(sp =>
+{
+    DeepSeekOptions ds = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<DeepSeekOptions>>().Value;
+    GeminiOptions gm = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<GeminiOptions>>().Value;
+    OpenAiOptions oa = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<OpenAiOptions>>().Value;
+
+    return
+    [
+        new ProviderRegistration
+        {
+            Provider = sp.GetRequiredService<DeepSeekProvider>(),
+            Pipeline = sp.GetRequiredKeyedService<ResiliencePipeline<TranslationBatchResult>>("deepseek-pipeline"),
+            CircuitStateProvider = sp.GetRequiredKeyedService<CircuitBreakerStateProvider>("deepseek-cb"),
+            IsAvailable = true
+        },
+        new ProviderRegistration
+        {
+            Provider = sp.GetRequiredService<GeminiProvider>(),
+            Pipeline = sp.GetRequiredKeyedService<ResiliencePipeline<TranslationBatchResult>>("gemini-pipeline"),
+            CircuitStateProvider = sp.GetRequiredKeyedService<CircuitBreakerStateProvider>("gemini-cb"),
+            IsAvailable = gm.IsConfigured
+        },
+        new ProviderRegistration
+        {
+            Provider = sp.GetRequiredService<OpenAiProvider>(),
+            Pipeline = sp.GetRequiredKeyedService<ResiliencePipeline<TranslationBatchResult>>("openai-pipeline"),
+            CircuitStateProvider = sp.GetRequiredKeyedService<CircuitBreakerStateProvider>("openai-cb"),
+            IsAvailable = oa.IsConfigured
+        }
+    ];
+});
+
+builder.Services.AddScoped<TranslationRouter>(sp => new TranslationRouter(
+    sp.GetRequiredService<IReadOnlyList<ProviderRegistration>>(),
+    sp.GetRequiredService<ILogger<TranslationRouter>>(),
+    sp.GetRequiredService<ProviderHealthRegistry>()));
 builder.Services.AddScoped<ITranslationRouter>(sp => sp.GetRequiredService<TranslationRouter>());
 
 builder.Services.AddScoped<TranslationPipeline>();
@@ -298,6 +371,7 @@ builder.Services.AddSignalR()
         });
 builder.Services.AddScoped<TranslationNotifier>();
 
+builder.Services.AddSingleton<QualityUpgradeTracker>();
 builder.Services.AddHostedService<QualityUpgradeJob>();
 builder.Services.AddOpenApi();
 
@@ -343,6 +417,7 @@ OnDemandTranslationEndpoint.Map(api);
 RetryEndpoint.Map(api);
 ProviderHealthEndpoint.Map(api);
 MemoryStatsEndpoint.Map(api);
+NeaslatorAdminEndpoints.Map(api);
 app.MapHealthChecks("/health");
 // Split probes, because an orchestrator asks two different questions and one endpoint can only
 // answer one of them.

@@ -1,4 +1,5 @@
 using Polly;
+using Polly.CircuitBreaker;
 
 namespace Neaslator.Infrastructure.Providers;
 
@@ -20,4 +21,6 @@ public sealed class ProviderRegistration
     public required ResiliencePipeline<TranslationBatchResult> Pipeline { get; init; }
 
     public bool IsAvailable { get; set; } = true;
+
+    public CircuitBreakerStateProvider? CircuitStateProvider { get; init; }
 }

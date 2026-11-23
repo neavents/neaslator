@@ -43,11 +43,13 @@ public sealed class TranslationCache : ITranslationCache
 
     private readonly IConnectionMultiplexer _garnet;
     private readonly NeaslatorDbContext _db;
+    private readonly TimeProvider _timeProvider;
 
-    public TranslationCache(IConnectionMultiplexer garnet, NeaslatorDbContext dbContext)
+    public TranslationCache(IConnectionMultiplexer garnet, NeaslatorDbContext dbContext, TimeProvider? timeProvider = null)
     {
         _garnet = garnet;
         _db = dbContext;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public async Task<IReadOnlyList<CacheLookupResult>> LookupAsync(
@@ -223,6 +225,7 @@ public sealed class TranslationCache : ITranslationCache
         activity?.SetTag("neaslator.cache.provider", providerName);
         activity?.SetTag("neaslator.cache.provider_tier", providerTier.ToString());
 
+        DateTimeOffset now = _timeProvider.GetUtcNow();
         TranslationMemoryEntry entry = new()
         {
             SourceHash = sourceHash,
@@ -233,8 +236,8 @@ public sealed class TranslationCache : ITranslationCache
             ProviderTier = providerTier,
             ProviderName = providerName,
             ConfidenceScore = confidenceScore,
-            CreatedAt = DateTimeOffset.UtcNow,
-            UpdatedAt = DateTimeOffset.UtcNow
+            CreatedAt = now,
+            UpdatedAt = now
         };
 
         _db.TranslationMemory.Add(entry);
@@ -248,20 +251,24 @@ public sealed class TranslationCache : ITranslationCache
         {
             _db.Entry(entry).State = EntityState.Detached;
 
-            await _db.TranslationMemory
+            int updatedRows = await _db.TranslationMemory
                 .Where(e => e.SourceHash == sourceHash
                          && e.SourceLanguageCode == sourceLanguageCode
-                         && e.TargetLanguageCode == targetLanguageCode)
+                         && e.TargetLanguageCode == targetLanguageCode
+                         && e.ProviderTier >= providerTier)
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(e => e.TranslatedText, translatedText)
                     .SetProperty(e => e.ProviderTier, providerTier)
                     .SetProperty(e => e.ProviderName, providerName)
                     .SetProperty(e => e.ConfidenceScore, confidenceScore)
-                    .SetProperty(e => e.UpdatedAt, DateTimeOffset.UtcNow),
+                    .SetProperty(e => e.UpdatedAt, now),
                     cancellationToken);
 
-            activity?.SetTag("neaslator.cache.store_action", "upserted");
+            activity?.SetTag("neaslator.cache.store_action", updatedRows > 0 ? "upserted" : "skipped_higher_tier");
             activity?.AddEvent(new ActivityEvent("duplicate_key_upsert"));
+
+            if (updatedRows == 0)
+                return;
         }
 
         CachedTranslation cached = new(translatedText, providerTier, confidenceScore, normalizedSourceText);

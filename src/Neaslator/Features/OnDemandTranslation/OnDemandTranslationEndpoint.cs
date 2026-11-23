@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.Extensions.Options;
 using Neaslator.Infrastructure.Cache;
 using Neaslator.Infrastructure.Hashing;
 using Neaslator.Infrastructure.Normalization;
@@ -12,18 +13,52 @@ public static class OnDemandTranslationEndpoint
     public static void Map(RouteGroupBuilder group)
     {
         group.MapPost("/translate/v1/on-demand", (
+            HttpContext httpContext,
             OnDemandTranslationRequest request,
             ITranslationCache cache,
             ITranslationRouter router,
             DistributedTranslationLock translationLock,
-            CancellationToken ct) => HandleAsync(request, cache, router, translationLock, ct));
+            TenantOnDemandRateLimiter rateLimiter,
+            IOptions<OnDemandTranslationOptions> options,
+            CancellationToken ct) =>
+            HandleAsync(
+                request,
+                GatewayCaller.From(httpContext.Request),
+                httpContext,
+                cache,
+                router,
+                translationLock,
+                rateLimiter,
+                options.Value,
+                ct));
     }
 
-    internal static async Task<IResult> HandleAsync(
+    internal static Task<IResult> HandleAsync(
         OnDemandTranslationRequest request,
         ITranslationCache cache,
         ITranslationRouter router,
         DistributedTranslationLock translationLock,
+        CancellationToken ct) =>
+        HandleAsync(
+            request,
+            new GatewayCaller(null, IsPlatformAdmin: false, IsServiceCall: true),
+            httpContext: null,
+            cache,
+            router,
+            translationLock,
+            rateLimiter: null,
+            new OnDemandTranslationOptions(),
+            ct);
+
+    internal static async Task<IResult> HandleAsync(
+        OnDemandTranslationRequest request,
+        GatewayCaller caller,
+        HttpContext? httpContext,
+        ITranslationCache cache,
+        ITranslationRouter router,
+        DistributedTranslationLock translationLock,
+        TenantOnDemandRateLimiter? rateLimiter,
+        OnDemandTranslationOptions options,
         CancellationToken ct)
     {
         using Activity? activity = NeaslatorActivitySources.OnDemand.StartActivity("OnDemandTranslation");
@@ -34,6 +69,54 @@ public static class OnDemandTranslationEndpoint
         activity?.SetTag("neaslator.on_demand.text_length", request.Text?.Length ?? 0);
         activity?.SetTag("neaslator.on_demand.venue_type", request.VenueType ?? "General");
         activity?.SetTag("neaslator.on_demand.cuisine_type", request.CuisineType ?? "General");
+
+        if (httpContext?.Request.ContentLength is long contentLength && contentLength > options.MaxPayloadBytes)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, "Payload exceeds byte limit");
+            NeaslatorMetrics.OnDemandPayloadRejectedTotal.Add(1, new KeyValuePair<string, object?>("reason", "content_length"));
+            return PayloadTooLarge($"Request payload exceeds maximum allowed size of {options.MaxPayloadBytes} bytes.");
+        }
+
+        if (request.Text is not null && request.Text.Length > options.MaxTextLength)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, "Text exceeds length limit");
+            NeaslatorMetrics.OnDemandPayloadRejectedTotal.Add(1, new KeyValuePair<string, object?>("reason", "text_length"));
+            return PayloadTooLarge($"Text exceeds maximum allowed length of {options.MaxTextLength} characters.");
+        }
+
+        if ((request.SourceLanguageCode?.Length ?? 0) > options.MaxLanguageCodeLength
+            || (request.TargetLanguageCode?.Length ?? 0) > options.MaxLanguageCodeLength
+            || (request.VenueType?.Length ?? 0) > options.MaxContextLength
+            || (request.CuisineType?.Length ?? 0) > options.MaxContextLength)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, "Metadata field exceeds length limit");
+            NeaslatorMetrics.OnDemandPayloadRejectedTotal.Add(1, new KeyValuePair<string, object?>("reason", "field_length"));
+            return PayloadTooLarge("One or more translation fields exceed the maximum allowed length.");
+        }
+
+        if (rateLimiter is not null)
+        {
+            RateLimitDecision decision = rateLimiter.TryAcquire(caller, httpContext?.Request);
+            if (!decision.Allowed)
+            {
+                activity?.SetStatus(ActivityStatusCode.Error, "Tenant rate limit exceeded");
+                activity?.AddEvent(new ActivityEvent("rate_limit_exceeded",
+                    tags: new ActivityTagsCollection([
+                        new("tenant_id", caller.TenantId?.ToString() ?? "none"),
+                        new("retry_after_seconds", decision.RetryAfterSeconds)
+                    ])));
+                NeaslatorMetrics.OnDemandRateLimitedTotal.Add(1,
+                    new KeyValuePair<string, object?>("has_tenant", caller.TenantId is not null));
+                if (httpContext is not null)
+                    httpContext.Response.Headers.RetryAfter = decision.RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+                return Results.Problem(
+                    type: "https://tools.ietf.org/html/rfc6585#section-4",
+                    title: "RATE_LIMIT_EXCEEDED",
+                    statusCode: StatusCodes.Status429TooManyRequests,
+                    detail: $"On-demand translation rate limit exceeded for this tenant. Retry after {decision.RetryAfterSeconds}s.");
+            }
+        }
 
         if (string.IsNullOrWhiteSpace(request.Text)
             || InputGuard.ContainsDisallowedControlChars(request.Text, allowTabAndNewline: true))
@@ -102,17 +185,6 @@ public static class OnDemandTranslationEndpoint
         activity?.SetTag("neaslator.on_demand.cache_hit", false);
         activity?.AddEvent(new ActivityEvent("cache_miss"));
 
-        // Nothing stood between a cache miss and the provider.
-        //
-        // DistributedTranslationLock was written for exactly this, registered in DI, and unit
-        // tested — and called from nowhere. Within one process the pipeline's own semaphores keep
-        // duplicate work down; across processes there was nothing, so every instance that missed on
-        // the same text called the provider for it. That is not a correctness bug, it is a bill:
-        // translation is the one thing here that costs real money per call, and the estate's
-        // provider already exhausts partway through large runs.
-        //
-        // On contention the lock waits for whoever holds it to publish the result and hands that
-        // back, so the loser pays a short wait instead of a second API call.
         LockResult translationLease = await translationLock
             .TryAcquireAsync(hash, request.TargetLanguageCode, ct);
 
@@ -132,103 +204,98 @@ public static class OnDemandTranslationEndpoint
 
         try
         {
-        TranslationBatchRequest batchRequest = new()
-        {
-            SourceLanguageCode = request.SourceLanguageCode,
-            TargetLanguageCode = request.TargetLanguageCode,
-            VenueType = request.VenueType ?? "General",
-            CuisineType = request.CuisineType ?? "General",
-            SectionName = "On-Demand",
-            Items =
-            [
-                new TranslationBatchItem
-                {
-                    SourceHash = hash,
-                    Name = normalized,
-                    Description = null
-                }
-            ]
-        };
+            TranslationBatchRequest batchRequest = new()
+            {
+                SourceLanguageCode = request.SourceLanguageCode,
+                TargetLanguageCode = request.TargetLanguageCode,
+                VenueType = request.VenueType ?? "General",
+                CuisineType = request.CuisineType ?? "General",
+                SectionName = "On-Demand",
+                Items =
+                [
+                    new TranslationBatchItem
+                    {
+                        SourceHash = hash,
+                        Name = normalized,
+                        Description = null
+                    }
+                ]
+            };
 
-        TranslationBatchResult result;
-        try
-        {
-            result = await router.TranslateAsync(batchRequest, ct);
-        }
-        catch (Exception ex)
-        {
-            activity?.AddEvent(new ActivityEvent("exception",
-                tags: new ActivityTagsCollection([
-                    new("exception.type", ex.GetType().FullName ?? ex.GetType().Name),
-                    new("exception.message", ex.Message)
-                ])));
-            activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
-            NeaslatorMetrics.OnDemandRequestsTotal.Add(1, new KeyValuePair<string, object?>("source", "error"));
-            return Results.BadRequest(new { error = ex.Message });
-        }
+            TranslationBatchResult result;
+            try
+            {
+                result = await router.TranslateAsync(batchRequest, ct);
+            }
+            catch (Exception ex)
+            {
+                activity?.AddEvent(new ActivityEvent("exception",
+                    tags: new ActivityTagsCollection([
+                        new("exception.type", ex.GetType().FullName ?? ex.GetType().Name),
+                        new("exception.message", ex.Message)
+                    ])));
+                activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+                NeaslatorMetrics.OnDemandRequestsTotal.Add(1, new KeyValuePair<string, object?>("source", "error"));
+                return Results.BadRequest(new { error = ex.Message });
+            }
 
-        if (!result.IsSuccess || result.Translations.Count == 0)
-        {
-            string failureReason = result.ErrorMessage ?? "Translation provider returned no translations";
-            activity?.SetStatus(ActivityStatusCode.Error, failureReason);
-            NeaslatorMetrics.OnDemandRequestsTotal.Add(1, new KeyValuePair<string, object?>("source", "error"));
-            return Results.BadRequest(new { error = failureReason });
-        }
+            if (!result.IsSuccess || result.Translations.Count == 0)
+            {
+                string failureReason = result.ErrorMessage ?? "Translation provider returned no translations";
+                activity?.SetStatus(ActivityStatusCode.Error, failureReason);
+                NeaslatorMetrics.OnDemandRequestsTotal.Add(1, new KeyValuePair<string, object?>("source", "error"));
+                return Results.BadRequest(new { error = failureReason });
+            }
 
-        TranslatedUnit translated = result.Translations[0];
-        string translatedName = translated.TranslatedName.Replace("\0", string.Empty);
-        if (string.IsNullOrWhiteSpace(translatedName))
-        {
-            activity?.SetStatus(ActivityStatusCode.Error, "Translation provider returned empty translation");
-            NeaslatorMetrics.OnDemandRequestsTotal.Add(1, new KeyValuePair<string, object?>("source", "error"));
-            return Results.BadRequest(new { error = "Translation provider returned empty translation" });
-        }
+            TranslatedUnit translated = result.Translations[0];
+            string translatedName = translated.TranslatedName.Replace("\0", string.Empty);
+            if (string.IsNullOrWhiteSpace(translatedName))
+            {
+                activity?.SetStatus(ActivityStatusCode.Error, "Translation provider returned empty translation");
+                NeaslatorMetrics.OnDemandRequestsTotal.Add(1, new KeyValuePair<string, object?>("source", "error"));
+                return Results.BadRequest(new { error = "Translation provider returned empty translation" });
+            }
 
-        await cache.StoreAsync(
-            hash, normalized,
-            request.SourceLanguageCode,
-            request.TargetLanguageCode,
-            translatedName,
-            result.ProviderTier,
-            result.ProviderName,
-            translated.ConfidenceScore,
-            ct);
+            await cache.StoreAsync(
+                hash, normalized,
+                request.SourceLanguageCode,
+                request.TargetLanguageCode,
+                translatedName,
+                result.ProviderTier,
+                result.ProviderName,
+                translated.ConfidenceScore,
+                ct);
 
-        double providerLatency = Stopwatch.GetElapsedTime(startTicks).TotalSeconds;
-        activity?.SetTag("neaslator.on_demand.source", "provider");
-        activity?.SetTag("neaslator.on_demand.provider", result.ProviderName);
-        activity?.SetTag("neaslator.on_demand.provider_tier", result.ProviderTier.ToString());
-        activity?.SetTag("neaslator.on_demand.latency_ms", providerLatency * 1000);
-        activity?.SetTag("neaslator.on_demand.input_tokens", result.TokenUsage.InputTokens);
-        activity?.SetTag("neaslator.on_demand.output_tokens", result.TokenUsage.OutputTokens);
+            double providerLatency = Stopwatch.GetElapsedTime(startTicks).TotalSeconds;
+            activity?.SetTag("neaslator.on_demand.source", "provider");
+            activity?.SetTag("neaslator.on_demand.provider", result.ProviderName);
+            activity?.SetTag("neaslator.on_demand.provider_tier", result.ProviderTier.ToString());
+            activity?.SetTag("neaslator.on_demand.latency_ms", providerLatency * 1000);
+            activity?.SetTag("neaslator.on_demand.input_tokens", result.TokenUsage.InputTokens);
+            activity?.SetTag("neaslator.on_demand.output_tokens", result.TokenUsage.OutputTokens);
 
-        NeaslatorMetrics.OnDemandRequestsTotal.Add(1, new KeyValuePair<string, object?>("source", "provider"));
-        NeaslatorMetrics.OnDemandLatencySeconds.Record(providerLatency,
-            new KeyValuePair<string, object?>("source", "provider"));
+            NeaslatorMetrics.OnDemandRequestsTotal.Add(1, new KeyValuePair<string, object?>("source", "provider"));
+            NeaslatorMetrics.OnDemandLatencySeconds.Record(providerLatency,
+                new KeyValuePair<string, object?>("source", "provider"));
 
-        return Results.Ok(new OnDemandTranslationResponse(
-            translatedName,
-            "provider",
-            (int)result.Latency.TotalMilliseconds));
+            return Results.Ok(new OnDemandTranslationResponse(
+                translatedName,
+                "provider",
+                (int)result.Latency.TotalMilliseconds));
         }
         finally
         {
-            // Released on every path, including the failures above. A lease left held makes every
-            // other instance wait out the full timeout before falling through to the provider —
-            // turning one failed call into a slow one for everybody.
             if (translationLease.LockKey is { } key && translationLease.LockValue is { } value)
                 await translationLock.ReleaseAsync(key, value);
         }
     }
 
-    /// <summary>
-    /// Reads the translation a peer published while we waited on the lock.
-    /// </summary>
-    /// <remarks>
-    /// The lock hands back the raw cache entry, which is a serialised <see cref="CachedTranslation"/>
-    /// rather than a bare string. Returning null on anything unreadable falls through to calling the
-    /// provider — the same outcome as before this existed, which is the right way to fail.
-    /// </remarks>
+    private static IResult PayloadTooLarge(string detail) => Results.Problem(
+        type: "https://tools.ietf.org/html/rfc9110#section-15.5.14",
+        title: "PAYLOAD_TOO_LARGE",
+        statusCode: StatusCodes.Status413PayloadTooLarge,
+        detail: detail);
+
     private static string? TryReadPeerTranslation(string? cachedValue)
     {
         if (string.IsNullOrWhiteSpace(cachedValue)) return null;

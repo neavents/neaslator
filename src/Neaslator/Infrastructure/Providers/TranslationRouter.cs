@@ -1,8 +1,8 @@
 using System.Diagnostics;
 using Neaslator.Observability;
-using Polly;
 using Polly.CircuitBreaker;
 using Polly.RateLimiting;
+using Polly.Timeout;
 
 namespace Neaslator.Infrastructure.Providers;
 
@@ -11,6 +11,7 @@ public sealed class TranslationRouter : ITranslationRouter
     private static readonly Dictionary<string, (double InputPerMillion, double OutputPerMillion)> ProviderPricing = new()
     {
         ["deepseek"] = (0.14, 0.28),
+        ["gemini"] = (0.10, 0.40),
         ["openai"] = (2.50, 10.00),
         ["anthropic"] = (3.00, 15.00),
         ["google"] = (0.075, 0.30)
@@ -18,11 +19,21 @@ public sealed class TranslationRouter : ITranslationRouter
 
     private readonly IReadOnlyList<ProviderRegistration> _providerChain;
     private readonly ILogger<TranslationRouter> _logger;
+    private readonly ProviderHealthRegistry? _healthRegistry;
 
     public TranslationRouter(IReadOnlyList<ProviderRegistration> providerChain, ILogger<TranslationRouter> logger)
+        : this(providerChain, logger, healthRegistry: null)
+    {
+    }
+
+    public TranslationRouter(
+        IReadOnlyList<ProviderRegistration> providerChain,
+        ILogger<TranslationRouter> logger,
+        ProviderHealthRegistry? healthRegistry)
     {
         _providerChain = providerChain;
         _logger = logger;
+        _healthRegistry = healthRegistry;
     }
 
     public async Task<TranslationBatchResult> TranslateAsync(
@@ -38,6 +49,7 @@ public sealed class TranslationRouter : ITranslationRouter
         activity?.SetTag("neaslator.provider_chain_length", _providerChain.Count);
 
         List<string> attempted = [];
+        List<string> bypassedOrFailed = [];
         string? lastError = null;
         int skippedCount = 0;
 
@@ -49,7 +61,7 @@ public sealed class TranslationRouter : ITranslationRouter
                 activity?.AddEvent(new ActivityEvent("provider_skipped",
                     tags: new ActivityTagsCollection([
                         new("provider", registration.Provider.ProviderName),
-                        new("reason", "circuit_open_or_rate_limited"),
+                        new("reason", "unavailable_or_unconfigured"),
                         new("tier", registration.Provider.Tier.ToString())
                     ])));
                 continue;
@@ -76,6 +88,8 @@ public sealed class TranslationRouter : ITranslationRouter
 
                 if (result.IsSuccess)
                 {
+                    _healthRegistry?.RecordSuccess(registration.Provider.ProviderName);
+
                     NeaslatorMetrics.ProviderTokensUsed.Add(result.TokenUsage.InputTokens,
                         new("provider", registration.Provider.ProviderName), new("type", "input"));
                     NeaslatorMetrics.ProviderTokensUsed.Add(result.TokenUsage.OutputTokens,
@@ -94,20 +108,25 @@ public sealed class TranslationRouter : ITranslationRouter
                     activity?.SetTag("neaslator.providers_attempted", attempted.Count);
                     activity?.SetTag("neaslator.providers_skipped", skippedCount);
 
-                    if (attempted.Count > 1)
+                    if (bypassedOrFailed.Count > 0)
                     {
+                        string fromProvider = bypassedOrFailed[^1];
+                        _healthRegistry?.RecordFallback(fromProvider, registration.Provider.ProviderName);
                         NeaslatorMetrics.ProviderFallbacks.Add(1,
-                            new("from", attempted[^2]),
+                            new("from", fromProvider),
                             new("to", registration.Provider.ProviderName));
                         activity?.AddEvent(new ActivityEvent("provider_fallback",
                             tags: new ActivityTagsCollection([
-                                new("fallback_from", string.Join(",", attempted.Take(attempted.Count - 1))),
+                                new("fallback_from", string.Join(",", bypassedOrFailed)),
                                 new("fallback_to", registration.Provider.ProviderName)
                             ])));
                     }
 
                     return result with { ProviderName = registration.Provider.ProviderName, ProviderTier = registration.Provider.Tier };
                 }
+
+                _healthRegistry?.RecordFailure(registration.Provider.ProviderName, result.ErrorMessage);
+                bypassedOrFailed.Add(registration.Provider.ProviderName);
 
                 activity?.AddEvent(new ActivityEvent("provider_failure",
                     tags: new ActivityTagsCollection([
@@ -122,17 +141,20 @@ public sealed class TranslationRouter : ITranslationRouter
             }
             catch (BrokenCircuitException bce)
             {
+                bypassedOrFailed.Add(registration.Provider.ProviderName);
                 activity?.AddEvent(new ActivityEvent("circuit_breaker_open",
                     tags: new ActivityTagsCollection([
                         new("provider", registration.Provider.ProviderName),
                         new("exception_type", bce.GetType().Name)
                     ])));
                 lastError = $"circuit breaker open ({bce.GetType().Name})";
-                _logger.LogWarning("Circuit breaker opened for {Provider}",
+                _logger.LogWarning("Circuit breaker open for {Provider}",
                     registration.Provider.ProviderName);
             }
             catch (RateLimiterRejectedException rle)
             {
+                _healthRegistry?.RecordFailure(registration.Provider.ProviderName, "rate_limited");
+                bypassedOrFailed.Add(registration.Provider.ProviderName);
                 activity?.AddEvent(new ActivityEvent("rate_limited",
                     tags: new ActivityTagsCollection([
                         new("provider", registration.Provider.ProviderName),
@@ -142,6 +164,18 @@ public sealed class TranslationRouter : ITranslationRouter
                 _logger.LogWarning("Rate limiter rejected for {Provider}",
                     registration.Provider.ProviderName);
             }
+            catch (TimeoutRejectedException)
+            {
+                _healthRegistry?.RecordFailure(registration.Provider.ProviderName, "timeout");
+                bypassedOrFailed.Add(registration.Provider.ProviderName);
+                activity?.AddEvent(new ActivityEvent("provider_timeout",
+                    tags: new ActivityTagsCollection([
+                        new("provider", registration.Provider.ProviderName)
+                    ])));
+                lastError = $"provider {registration.Provider.ProviderName} timed out";
+                _logger.LogWarning("Timeout rejected for {Provider}",
+                    registration.Provider.ProviderName);
+            }
         }
 
         activity?.SetStatus(ActivityStatusCode.Error, "All providers exhausted");
@@ -149,14 +183,6 @@ public sealed class TranslationRouter : ITranslationRouter
         activity?.SetTag("neaslator.providers_skipped", skippedCount);
         activity?.SetTag("neaslator.all_providers_exhausted", true);
 
-        // The reason goes in the message, and it is not a detail.
-        //
-        // This used to say only "All translation providers exhausted. Attempted: [deepseek]". Every
-        // caller — and every human reading a caller's logs — reasonably took that to mean the account
-        // had run out: quota, credit, rate limit. It was read that way for an entire session while
-        // the actual cause was a response we could not parse, on a call that returned HTTP 200 in
-        // under a second. "Exhausted" describes the router giving up, never the provider's state, and
-        // without the last error there is nothing to tell the two apart.
         string reason = lastError is null
             ? "no provider was available to attempt"
             : $"last error: {lastError}";
