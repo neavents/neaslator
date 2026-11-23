@@ -179,6 +179,18 @@ spec:
                   name: neavents-rabbit-default-user
                   key: password
                   optional: true
+            - name: NEASLATOR_GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: neaslator-secrets
+                  key: NEASLATOR_GEMINI_API_KEY
+                  optional: true
+            - name: NEASLATOR_OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: neaslator-secrets
+                  key: NEASLATOR_OPENAI_API_KEY
+                  optional: true
             - name: OpenTelemetry__OtlpEndpoint
               value: "http://otel-collector.observability.svc.cluster.local:4318"
           envFrom:
