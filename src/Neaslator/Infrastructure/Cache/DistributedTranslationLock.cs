@@ -11,6 +11,7 @@ public sealed class DistributedTranslationLock
     private static readonly TimeSpan _pollInterval = TimeSpan.FromMilliseconds(100);
 
     private readonly IConnectionMultiplexer _garnet;
+    private readonly TimeProvider _timeProvider;
 
     private const string _releaseScript = """
         if redis.call('get', KEYS[1]) == ARGV[1] then
@@ -20,9 +21,10 @@ public sealed class DistributedTranslationLock
         end
         """;
 
-    public DistributedTranslationLock(IConnectionMultiplexer garnet)
+    public DistributedTranslationLock(IConnectionMultiplexer garnet, TimeProvider? timeProvider = null)
     {
         _garnet = garnet;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public async Task<LockResult> TryAcquireAsync(
@@ -57,21 +59,22 @@ public sealed class DistributedTranslationLock
             ])));
 
         string cacheKey = $"neaslator:t:{sourceHash}:{targetLanguageCode}";
-        Stopwatch stopwatch = Stopwatch.StartNew();
+        long startTicks = _timeProvider.GetTimestamp();
 
-        while (stopwatch.Elapsed < _waitTimeout)
+        while (_timeProvider.GetElapsedTime(startTicks) < _waitTimeout)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await Task.Delay(_pollInterval, cancellationToken);
+            await Task.Delay(_pollInterval, _timeProvider, cancellationToken);
 
             RedisValue cached = await db.StringGetAsync(cacheKey);
             if (cached.HasValue)
             {
+                double waitMs = _timeProvider.GetElapsedTime(startTicks).TotalMilliseconds;
                 activity?.SetTag("neaslator.lock.outcome", "resolved_by_peer");
-                activity?.SetTag("neaslator.lock.wait_duration_ms", stopwatch.Elapsed.TotalMilliseconds);
+                activity?.SetTag("neaslator.lock.wait_duration_ms", waitMs);
                 activity?.AddEvent(new ActivityEvent("lock_resolved_by_peer",
                     tags: new ActivityTagsCollection([
-                        new("wait_ms", stopwatch.Elapsed.TotalMilliseconds)
+                        new("wait_ms", waitMs)
                     ])));
                 NeaslatorMetrics.LockWaitedTotal.Add(1,
                     new KeyValuePair<string, object?>("target_language", targetLanguageCode));
@@ -80,11 +83,12 @@ public sealed class DistributedTranslationLock
         }
 
         await db.StringSetAsync(lockKey, lockValue, _lockTtl, When.Always);
+        double forcedWaitMs = _timeProvider.GetElapsedTime(startTicks).TotalMilliseconds;
         activity?.SetTag("neaslator.lock.outcome", "forced_acquisition");
-        activity?.SetTag("neaslator.lock.wait_duration_ms", stopwatch.Elapsed.TotalMilliseconds);
+        activity?.SetTag("neaslator.lock.wait_duration_ms", forcedWaitMs);
         activity?.AddEvent(new ActivityEvent("lock_forced_after_timeout",
             tags: new ActivityTagsCollection([
-                new("wait_ms", stopwatch.Elapsed.TotalMilliseconds),
+                new("wait_ms", forcedWaitMs),
                 new("timeout_seconds", _waitTimeout.TotalSeconds)
             ])));
         NeaslatorMetrics.LockForcedTotal.Add(1,

@@ -15,7 +15,8 @@ public static class RetryEndpoint
             HttpRequest httpRequest,
             NeaslatorDbContext db,
             IPublishEndpoint publisher,
-            CancellationToken ct) => HandleAsync(menuId, request, GatewayCaller.From(httpRequest), db, publisher, ct));
+            TimeProvider clock,
+            CancellationToken ct) => HandleAsync(menuId, request, GatewayCaller.From(httpRequest), db, publisher, ct, clock));
     }
 
     internal static async Task<IResult> HandleAsync(
@@ -24,7 +25,8 @@ public static class RetryEndpoint
         GatewayCaller caller,
         NeaslatorDbContext db,
         IPublishEndpoint publisher,
-        CancellationToken ct)
+        CancellationToken ct,
+        TimeProvider? clock = null)
     {
         if (!Ulid.TryParse(menuId, out Ulid parsedMenuId))
             return Results.BadRequest(new { error = "Invalid menu ID format" });
@@ -57,8 +59,10 @@ public static class RetryEndpoint
             SourceLanguageCode = request.SourceLanguageCode,
             VenueType = request.VenueType,
             CuisineType = request.CuisineType,
-            TriggeredAt = DateTimeOffset.UtcNow
+            TriggeredAt = (clock ?? TimeProvider.System).GetUtcNow()
         }, ct);
+
+        await db.SaveChangesAsync(ct);
 
         return Results.Accepted(value: new { menuId = parsedMenuId, status = "retry_scheduled" });
     }

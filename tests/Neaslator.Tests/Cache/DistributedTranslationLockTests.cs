@@ -69,10 +69,38 @@ public sealed class DistributedTranslationLockTests : UnitTestBase
             Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan>(), When.Always)
             .Returns(true);
 
-        var result = await _sut.TryAcquireAsync(12345L, "tr", CancellationToken.None);
+        var fastClock = new AutoAdvancingClock(new DateTimeOffset(2026, 11, 23, 12, 0, 0, TimeSpan.Zero));
+        var sut = new DistributedTranslationLock(_garnet, fastClock);
+
+        var result = await sut.TryAcquireAsync(12345L, "tr", CancellationToken.None);
 
         result.Outcome.Should().Be(LockOutcome.ForcedAcquisition);
         result.LockKey.Should().NotBeNull();
+    }
+
+    private sealed class AutoAdvancingClock(DateTimeOffset initial) : TimeProvider
+    {
+        private long _ticks = initial.UtcTicks;
+
+        public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref _ticks), TimeSpan.Zero);
+
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Interlocked.Add(ref _ticks, dueTime.Ticks);
+            callback(state);
+            return new NoopTimer();
+        }
+
+        private sealed class NoopTimer : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+            public void Dispose() { }
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
 
     [Fact]

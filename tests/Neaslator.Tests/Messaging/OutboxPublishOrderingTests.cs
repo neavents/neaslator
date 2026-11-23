@@ -34,7 +34,7 @@ namespace Neaslator.Tests.Messaging;
 public class OutboxPublishOrderingTests
 {
     private static readonly Regex ScopedPublish = new(
-        @"\b(_publisher|_publishEndpoint|publishEndpoint)\s*\.\s*Publish\s*[<(]", RegexOptions.Compiled);
+        @"\b(_publisher|_publishEndpoint|publishEndpoint|publisher)\s*\.\s*Publish\s*[<(]", RegexOptions.Compiled);
 
     private static readonly Regex Save = new(@"\bSaveChangesAsync\s*\(", RegexOptions.Compiled);
 

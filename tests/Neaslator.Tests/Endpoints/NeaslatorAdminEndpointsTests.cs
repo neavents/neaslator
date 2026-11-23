@@ -374,6 +374,8 @@ public sealed class NeaslatorAdminEndpointsTests : IDisposable
             });
         builder.Services.AddSingleton(mockRouter);
         IDatabase redisDb = Substitute.For<IDatabase>();
+        redisDb.StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>()).Returns(true);
+        redisDb.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns(RedisResult.Create(1));
         IConnectionMultiplexer garnet = Substitute.For<IConnectionMultiplexer>();
         garnet.GetDatabase(Arg.Any<int>(), Arg.Any<object?>()).Returns(redisDb);
         builder.Services.AddSingleton(garnet);

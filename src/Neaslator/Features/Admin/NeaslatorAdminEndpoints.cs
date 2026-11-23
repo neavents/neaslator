@@ -202,6 +202,8 @@ public static class NeaslatorAdminEndpoints
             TriggeredAt = clock.GetUtcNow()
         }, ct);
 
+        await db.SaveChangesAsync(ct);
+
         return Results.Accepted(value: new { menuId = parsedMenuId, status = "retry_scheduled" });
     }
 

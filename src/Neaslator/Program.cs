@@ -242,10 +242,11 @@ builder.Services.AddMassTransit(cfg =>
     cfg.UsingRabbitMq((context, rabbit) =>
     {
         string host = builder.Configuration["RabbitMq:Host"] ?? "localhost";
+        ushort port = builder.Configuration.GetValue<ushort>("RabbitMq:Port", 5672);
         string username = builder.Configuration["RabbitMq:Username"] ?? "guest";
         string password = builder.Configuration["RabbitMq:Password"] ?? "guest";
 
-        rabbit.Host(host, h =>
+        rabbit.Host(host, port, "/", h =>
         {
             h.Username(username);
             h.Password(password);

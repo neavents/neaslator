@@ -17,6 +17,7 @@ public static class HealthCheckExtensions
             ?? throw new InvalidOperationException("Connection string 'Garnet' is not configured.");
 
         string rabbitMqHost = configuration["RabbitMq:Host"] ?? "localhost";
+        int rabbitMqPort = configuration.GetValue("RabbitMq:Port", 5672);
         string rabbitMqUsername = configuration["RabbitMq:Username"] ?? "guest";
         string rabbitMqPassword = configuration["RabbitMq:Password"] ?? "guest";
 
@@ -79,6 +80,7 @@ public static class HealthCheckExtensions
                     ConnectionFactory factory = new()
                     {
                         HostName = rabbitMqHost,
+                        Port = rabbitMqPort,
                         UserName = rabbitMqUsername,
                         Password = rabbitMqPassword
                     };
