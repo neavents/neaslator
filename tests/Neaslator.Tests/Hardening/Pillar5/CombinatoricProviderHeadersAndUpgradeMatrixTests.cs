@@ -20,14 +20,14 @@ namespace Neaslator.Tests.Hardening.Pillar5;
 
 /// <summary>
 /// Deep combinatoric matrix covering outbound wire headers/payload contracts for
-/// DeepSeek, Gemini, and OpenAI, plus QualityUpgradeJob tier-upgrade/anti-downgrade
+/// Gemini and OpenAI, plus QualityUpgradeJob tier-upgrade/anti-downgrade
 /// guards and QualityUpgradeTracker state transitions.
 /// </summary>
 public sealed class CombinatoricProviderHeadersAndUpgradeMatrixTests
 {
     public static IEnumerable<object[]> ProviderWireContractMatrix()
     {
-        string[] providers = ["deepseek", "gemini", "openai"];
+        string[] providers = ["gemini", "openai"];
         bool[] withDescriptions = [false, true];
         int[] itemCounts = [1, 4];
         string[] targetLangs = ["en", "de", "fr", "ja"];
@@ -107,9 +107,6 @@ public sealed class CombinatoricProviderHeadersAndUpgradeMatrixTests
 
         ITranslationProvider sut = providerName switch
         {
-            "deepseek" => new DeepSeekProvider(
-                ConfigureBearer(new HttpClient(handler) { BaseAddress = new Uri(DeepSeekOptions.DefaultBaseUrl) }, "ds-secret"),
-                Options.Create(new DeepSeekOptions { ApiKey = "ds-secret" })),
             "gemini" => new GeminiProvider(
                 new HttpClient(handler) { BaseAddress = new Uri(GeminiOptions.DefaultBaseUrl) },
                 Options.Create(new GeminiOptions { ApiKey = "gm-secret" })),

@@ -9,8 +9,8 @@ using Neaslator.Infrastructure.Providers;
 namespace Neaslator.Tests.Hardening.Pillar5;
 
 /// <summary>
-/// Outbound HTTP wire-protocol torture tests for <see cref="DeepSeekProvider"/>,
-/// <see cref="GeminiProvider"/>, and <see cref="OpenAiProvider"/> across every failure status,
+/// Outbound HTTP wire-protocol torture tests for <see cref="GeminiProvider"/>
+/// and <see cref="OpenAiProvider"/> across every failure status,
 /// malformed JSON, empty choices/candidates, token usage extraction, auth headers, and health checks.
 /// </summary>
 public sealed class ProviderWireTortureTests
@@ -49,7 +49,7 @@ public sealed class ProviderWireTortureTests
             (HttpStatusCode.GatewayTimeout, true),
         ];
 
-        foreach (string provider in new[] { "deepseek", "gemini", "openai" })
+        foreach (string provider in new[] { "gemini", "openai" })
         {
             foreach ((HttpStatusCode status, bool retryable) in statuses)
                 yield return [provider, status, retryable];
@@ -76,7 +76,6 @@ public sealed class ProviderWireTortureTests
     }
 
     [Theory]
-    [InlineData("deepseek")]
     [InlineData("gemini")]
     [InlineData("openai")]
     public async Task AllProviders_NetworkExceptionAndMalformedJson_ReturnRetryableFailureWithoutThrowing(string providerName)
@@ -100,8 +99,6 @@ public sealed class ProviderWireTortureTests
     }
 
     [Theory]
-    [InlineData("deepseek", "{\"choices\":[]}")]
-    [InlineData("deepseek", "{}")]
     [InlineData("gemini", "{\"candidates\":[]}")]
     [InlineData("gemini", "{\"candidates\":[{\"content\":{\"parts\":[]}}]}")]
     [InlineData("gemini", "{}")]
@@ -123,9 +120,6 @@ public sealed class ProviderWireTortureTests
     }
 
     [Theory]
-    [InlineData("deepseek", HttpStatusCode.OK, true)]
-    [InlineData("deepseek", HttpStatusCode.Unauthorized, false)]
-    [InlineData("deepseek", HttpStatusCode.ServiceUnavailable, false)]
     [InlineData("gemini", HttpStatusCode.OK, true)]
     [InlineData("gemini", HttpStatusCode.Forbidden, false)]
     [InlineData("gemini", HttpStatusCode.TooManyRequests, false)]
@@ -185,29 +179,8 @@ public sealed class ProviderWireTortureTests
     }
 
     [Fact]
-    public async Task DeepSeekAndOpenAi_VerifyExactJsonRequestBodiesAndTokenUsage()
+    public async Task OpenAi_VerifyExactJsonRequestBodyAndTokenUsage()
     {
-        RecordingHandler dsHandler = new(_ => new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent(JsonSerializer.Serialize(new
-            {
-                choices = new[] { new { message = new { content = ValidInnerJson() } } },
-                usage = new { prompt_tokens = 320, completion_tokens = 85, prompt_cache_hit_tokens = 200 }
-            }), Encoding.UTF8, "application/json")
-        });
-        using HttpClient dsHttp = new(dsHandler) { BaseAddress = new Uri(DeepSeekOptions.DefaultBaseUrl) };
-        DeepSeekProvider ds = new(dsHttp, Options.Create(new DeepSeekOptions { ApiKey = "ds-key", Model = "deepseek-chat" }));
-
-        TranslationBatchResult dsRes = await ds.TranslateBatchAsync(Batch(), CancellationToken.None);
-        dsRes.IsSuccess.Should().BeTrue();
-        dsRes.TokenUsage.Should().Be(new TokenUsage(320, 85, 200));
-        using JsonDocument dsReqDoc = JsonDocument.Parse(dsHandler.Requests.Single().Body);
-        dsReqDoc.RootElement.GetProperty("model").GetString().Should().Be("deepseek-chat");
-        dsReqDoc.RootElement.GetProperty("temperature").GetDouble().Should().BeApproximately(0.1, 1e-6);
-        dsReqDoc.RootElement.GetProperty("max_tokens").GetInt32().Should().Be(8192);
-        dsReqDoc.RootElement.GetProperty("response_format").GetProperty("type").GetString().Should().Be("json_object");
-        dsReqDoc.RootElement.GetProperty("messages").GetArrayLength().Should().Be(2);
-
         RecordingHandler oaHandler = new(_ => new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent(JsonSerializer.Serialize(new
@@ -240,9 +213,6 @@ public sealed class ProviderWireTortureTests
 
     private static ITranslationProvider CreateProvider(string name, RecordingHandler handler, string apiKey) => name switch
     {
-        "deepseek" => new DeepSeekProvider(
-            new HttpClient(handler) { BaseAddress = new Uri(DeepSeekOptions.DefaultBaseUrl) },
-            Options.Create(new DeepSeekOptions { ApiKey = apiKey })),
         "gemini" => new GeminiProvider(
             new HttpClient(handler) { BaseAddress = new Uri(GeminiOptions.DefaultBaseUrl) },
             Options.Create(new GeminiOptions { ApiKey = apiKey })),

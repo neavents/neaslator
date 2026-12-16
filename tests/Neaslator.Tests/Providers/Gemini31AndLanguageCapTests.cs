@@ -25,9 +25,6 @@ public sealed class Gemini31AndLanguageCapTests
         OpenAiOptions openai = new();
         openai.Model.Should().Be("gpt-4o-mini");
         openai.Tier.Should().Be(TranslationProviderTier.Secondary);
-
-        DeepSeekOptions deepSeek = new();
-        deepSeek.Tier.Should().Be(TranslationProviderTier.Degraded);
     }
 
     [Fact]

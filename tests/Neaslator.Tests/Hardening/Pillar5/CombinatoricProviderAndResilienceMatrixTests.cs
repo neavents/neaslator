@@ -15,14 +15,14 @@ using Polly.CircuitBreaker;
 namespace Neaslator.Tests.Hardening.Pillar5;
 
 /// <summary>
-/// High-density combinatoric matrix for outbound providers (DeepSeek, Gemini, OpenAI),
+/// High-density combinatoric matrix for outbound providers (Gemini, OpenAI),
 /// MenuService / IdentityService clients, and Polly resilience/circuit-breaker configurations.
 /// </summary>
 public sealed class CombinatoricProviderAndResilienceMatrixTests
 {
     public static IEnumerable<object[]> ProviderHttpAndHealthMatrix()
     {
-        string[] providers = ["deepseek", "gemini", "openai"];
+        string[] providers = ["gemini", "openai"];
         (HttpStatusCode Status, bool Retryable)[] failures =
         [
             (HttpStatusCode.BadRequest, false),
@@ -227,7 +227,6 @@ public sealed class CombinatoricProviderAndResilienceMatrixTests
 
     private static ITranslationProvider CreateProvider(string name, StubHandler handler) => name switch
     {
-        "deepseek" => new DeepSeekProvider(new HttpClient(handler) { BaseAddress = new Uri(DeepSeekOptions.DefaultBaseUrl) }, Options.Create(new DeepSeekOptions { ApiKey = "k" })),
         "gemini" => new GeminiProvider(new HttpClient(handler) { BaseAddress = new Uri(GeminiOptions.DefaultBaseUrl) }, Options.Create(new GeminiOptions { ApiKey = "k" })),
         "openai" => new OpenAiProvider(new HttpClient(handler) { BaseAddress = new Uri(OpenAiOptions.DefaultBaseUrl) }, Options.Create(new OpenAiOptions { ApiKey = "k" })),
         _ => throw new ArgumentOutOfRangeException(nameof(name))

@@ -57,38 +57,24 @@ builder.Services.AddScoped<TranslationCache>();
 builder.Services.AddScoped<ITranslationCache>(sp => sp.GetRequiredService<TranslationCache>());
 builder.Services.AddSingleton<DistributedTranslationLock>();
 
-builder.Services.Configure<DeepSeekOptions>(builder.Configuration.GetSection("Neaslator:Providers:DeepSeek"));
-builder.Services.PostConfigure<DeepSeekOptions>(opts =>
-{
-    if (string.IsNullOrWhiteSpace(opts.ApiKey))
-        opts.ApiKey = Environment.GetEnvironmentVariable("NEASLATOR_DEEPSEEK_API_KEY");
-});
-
 builder.Services.Configure<GeminiOptions>(builder.Configuration.GetSection("Neaslator:Providers:Gemini"));
 builder.Services.PostConfigure<GeminiOptions>(opts =>
 {
     if (string.IsNullOrWhiteSpace(opts.ApiKey))
-        opts.ApiKey = Environment.GetEnvironmentVariable("NEASLATOR_GEMINI_API_KEY");
+        opts.ApiKey = Environment.GetEnvironmentVariable("NEASLATOR_GEMINI_API_KEY")
+            ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY");
 });
 
 builder.Services.Configure<OpenAiOptions>(builder.Configuration.GetSection("Neaslator:Providers:OpenAI"));
 builder.Services.PostConfigure<OpenAiOptions>(opts =>
 {
     if (string.IsNullOrWhiteSpace(opts.ApiKey))
-        opts.ApiKey = Environment.GetEnvironmentVariable("NEASLATOR_OPENAI_API_KEY");
+        opts.ApiKey = Environment.GetEnvironmentVariable("NEASLATOR_OPENAI_API_KEY")
+            ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY");
 });
 
 builder.Services.Configure<OnDemandTranslationOptions>(builder.Configuration.GetSection("Neaslator:OnDemand"));
 builder.Services.AddSingleton<TenantOnDemandRateLimiter>();
-
-builder.Services.AddHttpClient<DeepSeekProvider>((sp, client) =>
-{
-    DeepSeekOptions opts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<DeepSeekOptions>>().Value;
-    string baseUrl = string.IsNullOrWhiteSpace(opts.BaseUrl) ? DeepSeekOptions.DefaultBaseUrl : opts.BaseUrl;
-    client.BaseAddress = new Uri(baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/");
-    if (!string.IsNullOrWhiteSpace(opts.ApiKey))
-        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", opts.ApiKey);
-});
 
 builder.Services.AddHttpClient<GeminiProvider>((sp, client) =>
 {
@@ -107,18 +93,15 @@ builder.Services.AddHttpClient<OpenAiProvider>((sp, client) =>
 builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(150));
 builder.Services.Configure<MassTransitHostOptions>(o => o.StopTimeout = TimeSpan.FromSeconds(140));
 
-builder.Services.AddTransient<ITranslationProvider>(sp => sp.GetRequiredService<DeepSeekProvider>());
 builder.Services.AddTransient<ITranslationProvider>(sp => sp.GetRequiredService<GeminiProvider>());
 builder.Services.AddTransient<ITranslationProvider>(sp => sp.GetRequiredService<OpenAiProvider>());
 
 builder.Services.AddSingleton<IProviderRateGate>(sp =>
 {
-    DeepSeekOptions ds = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<DeepSeekOptions>>().Value;
     GeminiOptions gm = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<GeminiOptions>>().Value;
     OpenAiOptions oa = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<OpenAiOptions>>().Value;
     return new ProviderRateGate(new Dictionary<string, ProviderRateLimitConfig>(StringComparer.OrdinalIgnoreCase)
     {
-        ["deepseek"] = new(ds.MaxConcurrentRequests, ds.RequestsPerMinute),
         ["gemini"] = new(gm.MaxConcurrentRequests, gm.RequestsPerMinute),
         ["openai"] = new(oa.MaxConcurrentRequests, oa.RequestsPerMinute)
     });
@@ -128,12 +111,9 @@ builder.Services.AddSingleton<ProviderHealthRegistry>(sp =>
 {
     TimeProvider clock = sp.GetRequiredService<TimeProvider>();
     var registry = new ProviderHealthRegistry(clock);
-    DeepSeekOptions ds = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<DeepSeekOptions>>().Value;
     GeminiOptions gm = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<GeminiOptions>>().Value;
     OpenAiOptions oa = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<OpenAiOptions>>().Value;
 
-    registry.Register("deepseek", ds.Tier, ds.Model, !string.IsNullOrWhiteSpace(ds.ApiKey) || !string.Equals(ds.BaseUrl.TrimEnd('/'), DeepSeekOptions.DefaultBaseUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase),
-        sp.GetRequiredKeyedService<CircuitBreakerStateProvider>("deepseek-cb"));
     registry.Register("gemini", gm.Tier, gm.Model, gm.IsConfigured,
         sp.GetRequiredKeyedService<CircuitBreakerStateProvider>("gemini-cb"));
     registry.Register("openai", oa.Tier, oa.Model, oa.IsConfigured,
@@ -141,7 +121,7 @@ builder.Services.AddSingleton<ProviderHealthRegistry>(sp =>
     return registry;
 });
 
-foreach (string providerKey in new[] { "deepseek", "gemini", "openai" })
+foreach (string providerKey in new[] { "gemini", "openai" })
 {
     string key = providerKey;
     builder.Services.AddKeyedSingleton($"{key}-cb", new CircuitBreakerStateProvider());
@@ -155,19 +135,11 @@ foreach (string providerKey in new[] { "deepseek", "gemini", "openai" })
 
 builder.Services.AddScoped<IReadOnlyList<ProviderRegistration>>(sp =>
 {
-    DeepSeekOptions ds = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<DeepSeekOptions>>().Value;
     GeminiOptions gm = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<GeminiOptions>>().Value;
     OpenAiOptions oa = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<OpenAiOptions>>().Value;
 
     return
     [
-        new ProviderRegistration
-        {
-            Provider = sp.GetRequiredService<DeepSeekProvider>(),
-            Pipeline = sp.GetRequiredKeyedService<ResiliencePipeline<TranslationBatchResult>>("deepseek-pipeline"),
-            CircuitStateProvider = sp.GetRequiredKeyedService<CircuitBreakerStateProvider>("deepseek-cb"),
-            IsAvailable = ds.IsConfigured
-        },
         new ProviderRegistration
         {
             Provider = sp.GetRequiredService<GeminiProvider>(),

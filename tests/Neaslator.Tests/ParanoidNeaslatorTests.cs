@@ -385,15 +385,13 @@ public sealed class ParanoidNeaslatorTests : IDisposable
         await pub.DidNotReceive().Publish(Arg.Any<StartTranslationCommand>(), Arg.Any<CancellationToken>());
     }
 
-    // ───── DeepSeekProvider: Malformed HTTP 200 JSON, [null] items, Response disposal ─────
-
     [Theory]
     [InlineData("<html>502 Bad Gateway</html>")]
     [InlineData("{\"choices\":[{\"message\":{\"content\":\"[{\\\"hash\\\":100")]
-    public async Task DeepSeekProvider_Http200MalformedOuterJson_ReturnsRetryableFailureAndDisposesResponse(string rawHttpBody)
+    public async Task OpenAiProvider_Http200MalformedOuterJson_ReturnsRetryableFailureAndDisposesResponse(string rawHttpBody)
     {
         var content = new TrackingContent(rawHttpBody, Encoding.UTF8, "application/json");
-        var provider = CreateDeepSeekProvider(content);
+        var provider = CreateOpenAiProvider(content);
 
         TranslationBatchResult result = await provider.TranslateBatchAsync(SingleItemRequest(100), CancellationToken.None);
 
@@ -406,15 +404,15 @@ public sealed class ParanoidNeaslatorTests : IDisposable
     [Theory]
     [InlineData("[null]")]
     [InlineData("{\"translations\":[null]}")]
-    public async Task DeepSeekProvider_NullElementInTranslationsArray_ReturnsRetryableFailureInsteadOfNre(string assistantContent)
+    public async Task OpenAiProvider_NullElementInTranslationsArray_ReturnsRetryableFailureInsteadOfNre(string assistantContent)
     {
         string outer = JsonSerializer.Serialize(new
         {
             choices = new[] { new { message = new { role = "assistant", content = assistantContent } } },
-            usage = new { prompt_tokens = 10, completion_tokens = 2, prompt_cache_hit_tokens = 0 }
+            usage = new { prompt_tokens = 10, completion_tokens = 2 }
         });
         var content = new TrackingContent(outer, Encoding.UTF8, "application/json");
-        var provider = CreateDeepSeekProvider(content);
+        var provider = CreateOpenAiProvider(content);
 
         TranslationBatchResult result = await provider.TranslateBatchAsync(SingleItemRequest(100), CancellationToken.None);
 
@@ -423,11 +421,11 @@ public sealed class ParanoidNeaslatorTests : IDisposable
         content.IsDisposed.Should().BeTrue();
     }
 
-    private static DeepSeekProvider CreateDeepSeekProvider(HttpContent responseContent)
+    private static OpenAiProvider CreateOpenAiProvider(HttpContent responseContent)
     {
         var handler = new FixedContentHandler(HttpStatusCode.OK, responseContent);
-        var http = new HttpClient(handler) { BaseAddress = new Uri("https://api.deepseek.test") };
-        return new DeepSeekProvider(http, Options.Create(new DeepSeekOptions { Model = "deepseek-chat" }));
+        var http = new HttpClient(handler) { BaseAddress = new Uri("https://api.openai.test/v1/") };
+        return new OpenAiProvider(http, Options.Create(new OpenAiOptions { Model = "gpt-4o-mini", ApiKey = "test-key" }));
     }
 
     private static TranslationBatchRequest SingleItemRequest(long hash) => new()

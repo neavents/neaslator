@@ -179,12 +179,6 @@ spec:
                   name: neavents-rabbit-default-user
                   key: password
                   optional: true
-            - name: NEASLATOR_DEEPSEEK_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: neaslator-secrets
-                  key: NEASLATOR_DEEPSEEK_API_KEY
-                  optional: true
             - name: NEASLATOR_GEMINI_API_KEY
               valueFrom:
                 secretKeyRef:

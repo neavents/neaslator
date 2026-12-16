@@ -297,18 +297,6 @@ public sealed class DualLlmFailoverTests
         oaJsonRes.IsSuccess.Should().BeFalse();
         oaJsonRes.IsRetryable.Should().BeTrue();
 
-        DeepSeekProvider dsNet = new(new HttpClient(netErr) { BaseAddress = new Uri(DeepSeekOptions.DefaultBaseUrl) },
-            Options.Create(new DeepSeekOptions { ApiKey = "k" }));
-        TranslationBatchResult dsNetRes = await dsNet.TranslateBatchAsync(SampleRequest(), CancellationToken.None);
-        dsNetRes.IsSuccess.Should().BeFalse();
-        dsNetRes.IsRetryable.Should().BeTrue();
-
-        DeepSeekProvider dsJson = new(new HttpClient(badJson) { BaseAddress = new Uri(DeepSeekOptions.DefaultBaseUrl) },
-            Options.Create(new DeepSeekOptions { ApiKey = "k" }));
-        TranslationBatchResult dsJsonRes = await dsJson.TranslateBatchAsync(SampleRequest(), CancellationToken.None);
-        dsJsonRes.IsSuccess.Should().BeFalse();
-        dsJsonRes.IsRetryable.Should().BeTrue();
-
         telemetry.Activities.Where(a => a.OperationName is "GeminiProvider.TranslateBatch" or "OpenAiProvider.TranslateBatch")
             .Should().AllSatisfy(a =>
             {
@@ -336,34 +324,33 @@ public sealed class DualLlmFailoverTests
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ok, System.Text.Encoding.UTF8, "application/json") };
         });
 
-        DeepSeekProvider ds = new(new HttpClient(retryThenOk) { BaseAddress = new Uri(DeepSeekOptions.DefaultBaseUrl) },
-            Options.Create(new DeepSeekOptions { ApiKey = "k" }));
+        OpenAiProvider oaRetry = new(new HttpClient(retryThenOk) { BaseAddress = new Uri(OpenAiOptions.DefaultBaseUrl) },
+            Options.Create(new OpenAiOptions { ApiKey = "k" }));
         CircuitBreakerStateProvider cb = new();
         ResiliencePipeline<TranslationBatchResult> pipeline = ProviderResilienceFactory.CreatePipeline(
-            "deepseek", clock, cb, NullLogger.Instance,
+            "openai", clock, cb, NullLogger.Instance,
             new ProviderResilienceOptions { MaxRetryAttempts = 1, RetryDelay = TimeSpan.FromMilliseconds(1) });
 
-        TranslationRouter router = new([new ProviderRegistration { Provider = ds, Pipeline = pipeline, CircuitStateProvider = cb }],
+        TranslationRouter router = new([new ProviderRegistration { Provider = oaRetry, Pipeline = pipeline, CircuitStateProvider = cb }],
             NullLogger<TranslationRouter>.Instance);
 
         TranslationBatchResult res = await router.TranslateAsync(SampleRequest(), CancellationToken.None);
         res.IsSuccess.Should().BeTrue();
         attempts.Should().Be(2);
 
-        // Non-retryable 401 failure is NOT retried even when MaxRetryAttempts > 0
         int nonRetryCalls = 0;
         RecordingHandler nonRetryHandler = new(_ =>
         {
             Interlocked.Increment(ref nonRetryCalls);
             return new HttpResponseMessage(HttpStatusCode.Unauthorized);
         });
-        DeepSeekProvider dsNonRetry = new(new HttpClient(nonRetryHandler) { BaseAddress = new Uri(DeepSeekOptions.DefaultBaseUrl) },
-            Options.Create(new DeepSeekOptions { ApiKey = "k" }));
+        OpenAiProvider oaNonRetry = new(new HttpClient(nonRetryHandler) { BaseAddress = new Uri(OpenAiOptions.DefaultBaseUrl) },
+            Options.Create(new OpenAiOptions { ApiKey = "k" }));
         CircuitBreakerStateProvider cb2 = new();
         ResiliencePipeline<TranslationBatchResult> defaultPipeline = ProviderResilienceFactory.CreatePipeline(
-            "deepseek", clock, cb2, NullLogger.Instance, options: null);
+            "openai", clock, cb2, NullLogger.Instance, options: null);
         TranslationBatchResult failRes = await defaultPipeline.ExecuteAsync(
-            t => new ValueTask<TranslationBatchResult>(dsNonRetry.TranslateBatchAsync(SampleRequest(), t)),
+            t => new ValueTask<TranslationBatchResult>(oaNonRetry.TranslateBatchAsync(SampleRequest(), t)),
             CancellationToken.None);
         failRes.IsSuccess.Should().BeFalse();
         nonRetryCalls.Should().Be(1);
@@ -408,32 +395,18 @@ public sealed class DualLlmFailoverTests
     }
 
     [Fact]
-    public async Task FailoverChain_DeepSeekTripsCircuit_RoutesToGemini_ThenOpenAi_AndRecoversOnHalfOpen()
+    public async Task FailoverChain_GeminiTripsCircuit_RoutesToOpenAi_AndRecoversOnHalfOpen()
     {
         FakeClock clock = new(new DateTimeOffset(2026, 11, 23, 12, 0, 0, TimeSpan.Zero));
         ProviderHealthRegistry registry = new(clock);
 
-        int deepSeekCalls = 0;
-        bool deepSeekHealthy = false;
-        RecordingHandler dsHandler = new(_ =>
-        {
-            Interlocked.Increment(ref deepSeekCalls);
-            if (!deepSeekHealthy)
-                return new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("bad key") };
-
-            string ok = JsonSerializer.Serialize(new
-            {
-                choices = new[] { new { message = new { content = ValidPayloadJson(101L, "DeepSeek Ceviri") } } },
-                usage = new { prompt_tokens = 10, completion_tokens = 5 }
-            });
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ok, System.Text.Encoding.UTF8, "application/json") };
-        });
-
-        bool geminiHealthy = true;
+        int geminiCalls = 0;
+        bool geminiHealthy = false;
         RecordingHandler gmHandler = new(_ =>
         {
+            Interlocked.Increment(ref geminiCalls);
             if (!geminiHealthy)
-                return new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("quota") };
+                return new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("bad key") };
 
             string ok = JsonSerializer.Serialize(new
             {
@@ -453,12 +426,10 @@ public sealed class DualLlmFailoverTests
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ok, System.Text.Encoding.UTF8, "application/json") };
         });
 
-        DeepSeekProvider ds = new(new HttpClient(dsHandler) { BaseAddress = new Uri(DeepSeekOptions.DefaultBaseUrl) },
-            Options.Create(new DeepSeekOptions { ApiKey = "ds-key", Tier = TranslationProviderTier.Primary }));
         GeminiProvider gm = new(new HttpClient(gmHandler) { BaseAddress = new Uri(GeminiOptions.DefaultBaseUrl) },
-            Options.Create(new GeminiOptions { ApiKey = "gm-key", Tier = TranslationProviderTier.Secondary }));
+            Options.Create(new GeminiOptions { ApiKey = "gm-key", Tier = TranslationProviderTier.Primary }));
         OpenAiProvider oa = new(new HttpClient(oaHandler) { BaseAddress = new Uri(OpenAiOptions.DefaultBaseUrl) },
-            Options.Create(new OpenAiOptions { ApiKey = "oa-key", Tier = TranslationProviderTier.Degraded }));
+            Options.Create(new OpenAiOptions { ApiKey = "oa-key", Tier = TranslationProviderTier.Secondary }));
 
         ProviderResilienceOptions resilienceOpts = new()
         {
@@ -469,22 +440,14 @@ public sealed class DualLlmFailoverTests
             CircuitBreakDuration = TimeSpan.FromSeconds(30)
         };
 
-        CircuitBreakerStateProvider dsCb = new();
         CircuitBreakerStateProvider gmCb = new();
         CircuitBreakerStateProvider oaCb = new();
 
-        registry.Register("deepseek", ds.Tier, "deepseek-chat", true, dsCb);
-        registry.Register("gemini", gm.Tier, "gemini-2.5-flash", true, gmCb);
+        registry.Register("gemini", gm.Tier, "gemini-3.1-flash-lite", true, gmCb);
         registry.Register("openai", oa.Tier, "gpt-4o-mini", true, oaCb);
 
         List<ProviderRegistration> registrations =
         [
-            new()
-            {
-                Provider = ds,
-                Pipeline = ProviderResilienceFactory.CreatePipeline("deepseek", clock, dsCb, NullLogger.Instance, resilienceOpts),
-                CircuitStateProvider = dsCb
-            },
             new()
             {
                 Provider = gm,
@@ -503,69 +466,54 @@ public sealed class DualLlmFailoverTests
 
         using TelemetryCollector telemetry = new();
 
-        // Calls 1..3: DeepSeek fails (401 -> non-retryable, fails over to Gemini) and trips DeepSeek circuit on call 3.
         for (int i = 0; i < 3; i++)
         {
             TranslationBatchResult r = await router.TranslateAsync(SampleRequest(), CancellationToken.None);
-            r.ProviderName.Should().Be("gemini");
+            r.ProviderName.Should().Be("openai");
             r.ProviderTier.Should().Be(TranslationProviderTier.Secondary);
-            r.Translations[0].TranslatedName.Should().Be("Gemini Ceviri");
+            r.Translations[0].TranslatedName.Should().Be("OpenAI Ceviri");
         }
 
-        dsCb.CircuitState.Should().Be(CircuitState.Open);
-        deepSeekCalls.Should().Be(3);
+        gmCb.CircuitState.Should().Be(CircuitState.Open);
+        geminiCalls.Should().Be(3);
 
-        // Call 4: DeepSeek circuit is OPEN -> zero HTTP calls to DeepSeek; goes straight to Gemini!
         TranslationBatchResult r4 = await router.TranslateAsync(SampleRequest(), CancellationToken.None);
-        r4.ProviderName.Should().Be("gemini");
-        deepSeekCalls.Should().Be(3, "open circuit must short-circuit without calling DeepSeek");
+        r4.ProviderName.Should().Be("openai");
+        geminiCalls.Should().Be(3);
 
-        // Now Gemini starts failing too -> fails over all the way to OpenAI!
-        geminiHealthy = false;
-        TranslationBatchResult r5 = await router.TranslateAsync(SampleRequest(), CancellationToken.None);
-        r5.ProviderName.Should().Be("openai");
-        r5.ProviderTier.Should().Be(TranslationProviderTier.Degraded);
-        r5.Translations[0].TranslatedName.Should().Be("OpenAI Ceviri");
-
-        // Advance FakeClock past 30s BreakDuration and restore DeepSeek -> half-open probe succeeds and closes circuit!
-        deepSeekHealthy = true;
+        geminiHealthy = true;
         clock.Advance(TimeSpan.FromSeconds(31));
         TranslationBatchResult r6 = await router.TranslateAsync(SampleRequest(), CancellationToken.None);
-        r6.ProviderName.Should().Be("deepseek");
+        r6.ProviderName.Should().Be("gemini");
         r6.ProviderTier.Should().Be(TranslationProviderTier.Primary);
-        r6.Translations[0].TranslatedName.Should().Be("DeepSeek Ceviri");
-        dsCb.CircuitState.Should().Be(CircuitState.Closed);
+        r6.Translations[0].TranslatedName.Should().Be("Gemini Ceviri");
+        gmCb.CircuitState.Should().Be(CircuitState.Closed);
 
-        // Verify telemetry snapshot and ProviderHealthEndpoint output.
         IReadOnlyList<ProviderHealthSnapshot> snap = registry.Snapshot();
-        snap.Should().HaveCount(3);
-        ProviderHealthSnapshot dsSnap = snap.Single(s => s.ProviderName == "deepseek");
-        dsSnap.TotalRequests.Should().Be(4);
-        dsSnap.TotalFailures.Should().Be(3);
-        dsSnap.ConsecutiveFailures.Should().Be(0);
-        dsSnap.LastFailureAt.Should().NotBeNull();
-        dsSnap.LastSuccessAt.Should().Be(clock.GetUtcNow());
+        snap.Should().HaveCount(2);
+        ProviderHealthSnapshot gmSnap = snap.Single(s => s.ProviderName == "gemini");
+        gmSnap.TotalRequests.Should().Be(4);
+        gmSnap.TotalFailures.Should().Be(3);
+        gmSnap.ConsecutiveFailures.Should().Be(0);
+        gmSnap.LastFailureAt.Should().NotBeNull();
+        gmSnap.LastSuccessAt.Should().Be(clock.GetUtcNow());
 
-        // Consecutive failures increment accurately (1, 2) before resetting
         registry.RecordFailure("openai", "test-1");
         registry.Snapshot().Single(s => s.ProviderName == "openai").ConsecutiveFailures.Should().Be(1);
         registry.RecordFailure("openai", "test-2");
         registry.Snapshot().Single(s => s.ProviderName == "openai").ConsecutiveFailures.Should().Be(2);
 
-        ProviderHealthSnapshot gmSnap = snap.Single(s => s.ProviderName == "gemini");
-        gmSnap.TotalFallbacksTo.Should().Be(4);
-        gmSnap.TotalFallbacksFrom.Should().Be(1);
+        gmSnap.TotalFallbacksFrom.Should().Be(4);
 
         ProviderHealthSnapshot oaSnap = snap.Single(s => s.ProviderName == "openai");
-        oaSnap.TotalFallbacksTo.Should().Be(1);
-        oaSnap.TotalRequests.Should().Be(1);
-        registry.Snapshot().Single(s => s.ProviderName == "openai").TotalRequests.Should().Be(3);
+        oaSnap.TotalFallbacksTo.Should().Be(4);
+        oaSnap.TotalRequests.Should().Be(4);
+        registry.Snapshot().Single(s => s.ProviderName == "openai").TotalRequests.Should().Be(6);
 
-        telemetry.MetricCounts.GetValueOrDefault("neaslator.provider.requests_total").Should().BeGreaterThanOrEqualTo(6);
-        telemetry.MetricCounts.GetValueOrDefault("neaslator.provider.fallbacks_total").Should().BeGreaterThanOrEqualTo(5);
-        telemetry.MetricCounts.GetValueOrDefault("neaslator.provider.circuit_state_changes_total").Should().BeGreaterThanOrEqualTo(3);
+        telemetry.MetricCounts.GetValueOrDefault("neaslator.provider.requests_total").Should().BeGreaterThanOrEqualTo(5);
+        telemetry.MetricCounts.GetValueOrDefault("neaslator.provider.fallbacks_total").Should().BeGreaterThanOrEqualTo(4);
+        telemetry.MetricCounts.GetValueOrDefault("neaslator.provider.circuit_state_changes_total").Should().BeGreaterThanOrEqualTo(2);
 
-        // Unknown provider operations and re-registration behave cleanly.
         registry.RecordSuccess("unknown");
         registry.RecordFailure("unknown", "err");
         registry.RecordFallback("unknown", "other");
@@ -580,12 +528,12 @@ public sealed class DualLlmFailoverTests
             })
             .Build();
         await manualControl.IsolateAsync();
-        registry.Register("deepseek", TranslationProviderTier.Primary, "deepseek-chat-v2", true);
-        registry.Snapshot().Single(s => s.ProviderName == "deepseek").Model.Should().Be("deepseek-chat-v2");
-        registry.Snapshot().Single(s => s.ProviderName == "deepseek").CircuitState.Should().Be("Closed");
-        registry.Register("deepseek", TranslationProviderTier.Primary, "deepseek-chat-v2", true, isolatedCb);
-        registry.Snapshot().Single(s => s.ProviderName == "deepseek").CircuitState.Should().Be("Isolated");
-        registry.Register("deepseek", TranslationProviderTier.Primary, "deepseek-chat-v2", true, dsCb);
+        registry.Register("gemini", TranslationProviderTier.Primary, "gemini-3.1-flash-lite", true);
+        registry.Snapshot().Single(s => s.ProviderName == "gemini").Model.Should().Be("gemini-3.1-flash-lite");
+        registry.Snapshot().Single(s => s.ProviderName == "gemini").CircuitState.Should().Be("Closed");
+        registry.Register("gemini", TranslationProviderTier.Primary, "gemini-3.1-flash-lite", true, isolatedCb);
+        registry.Snapshot().Single(s => s.ProviderName == "gemini").CircuitState.Should().Be("Isolated");
+        registry.Register("gemini", TranslationProviderTier.Primary, "gemini-3.1-flash-lite", true, gmCb);
 
         IResult healthResult = await ProviderHealthEndpoint.HandleAllAsync(registrations, registry, CancellationToken.None);
         DefaultHttpContext ctx = new() { RequestServices = new ServiceCollection().AddLogging().BuildServiceProvider() };
@@ -594,26 +542,23 @@ public sealed class DualLlmFailoverTests
         await healthResult.ExecuteAsync(ctx);
         ms.Position = 0;
         using JsonDocument healthDoc = JsonDocument.Parse(ms);
-        healthDoc.RootElement.GetProperty("provider").GetString().Should().Be("deepseek");
+        healthDoc.RootElement.GetProperty("provider").GetString().Should().Be("gemini");
         healthDoc.RootElement.GetProperty("tier").GetString().Should().Be("Primary");
         healthDoc.RootElement.GetProperty("isHealthy").GetBoolean().Should().BeTrue();
-        healthDoc.RootElement.GetProperty("supportsPrefixCaching").GetBoolean().Should().BeTrue();
-        healthDoc.RootElement.GetProperty("maxBatchSize").GetInt32().Should().Be(120);
-        healthDoc.RootElement.GetProperty("maxConcurrentRequests").GetInt32().Should().Be(50);
+        healthDoc.RootElement.GetProperty("supportsPrefixCaching").GetBoolean().Should().BeFalse();
+        healthDoc.RootElement.GetProperty("maxBatchSize").GetInt32().Should().Be(200);
+        healthDoc.RootElement.GetProperty("maxConcurrentRequests").GetInt32().Should().Be(30);
         JsonElement providersArr = healthDoc.RootElement.GetProperty("providers");
-        providersArr.GetArrayLength().Should().Be(3);
-        providersArr[0].GetProperty("name").GetString().Should().Be("deepseek");
-        providersArr[0].GetProperty("model").GetString().Should().Be("deepseek-chat-v2");
+        providersArr.GetArrayLength().Should().Be(2);
+        providersArr[0].GetProperty("name").GetString().Should().Be("gemini");
+        providersArr[0].GetProperty("model").GetString().Should().Be("gemini-3.1-flash-lite");
         providersArr[0].GetProperty("isHealthy").GetBoolean().Should().BeTrue();
         providersArr[0].GetProperty("totalRequests").GetInt64().Should().Be(4);
         providersArr[0].GetProperty("totalFailures").GetInt64().Should().Be(3);
         providersArr[0].GetProperty("consecutiveFailures").GetInt32().Should().Be(0);
         providersArr[0].GetProperty("circuitState").GetString().Should().Be("Closed");
-        providersArr[1].GetProperty("isHealthy").GetBoolean().Should().BeFalse();
-        providersArr[1].GetProperty("totalFallbacksFrom").GetInt64().Should().Be(1);
-        providersArr[2].GetProperty("totalFallbacksTo").GetInt64().Should().Be(1);
+        providersArr[1].GetProperty("totalFallbacksTo").GetInt64().Should().Be(4);
 
-        // Empty registrations and unavailable primary -> false
         IResult emptyHealth = await ProviderHealthEndpoint.HandleAllAsync([], registry, CancellationToken.None);
         DefaultHttpContext emptyCtx = new() { RequestServices = new ServiceCollection().AddLogging().BuildServiceProvider() };
         using MemoryStream ems = new();
@@ -630,7 +575,7 @@ public sealed class DualLlmFailoverTests
 
         ProviderRegistration unavailPrimary = new()
         {
-            Provider = ds,
+            Provider = gm,
             Pipeline = ResiliencePipeline<TranslationBatchResult>.Empty,
             IsAvailable = false
         };

@@ -26,7 +26,7 @@ public static class TranslationPromptBuilder
     /// <para>
     /// Naming the envelope removes the contradiction and makes the common answer the one the parser
     /// has always handled best. The parser stays permissive anyway — see
-    /// <c>DeepSeekProvider.ExtractItems</c> — because a model is not a schema.
+    /// <c>TranslationResponseParser.ExtractItems</c> — because a model is not a schema.
     /// </para>
     /// </remarks>
     public static string SanitizeContext(string? value, string fallback)

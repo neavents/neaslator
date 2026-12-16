@@ -9,7 +9,7 @@ using Neaslator.Observability;
 namespace Neaslator.Infrastructure.Providers;
 
 /// <summary>
-/// Shared parser and HTTP outcome classifier for LLM translation providers so DeepSeek, Gemini,
+/// Shared parser and HTTP outcome classifier for LLM translation providers so Gemini and OpenAI
 /// and OpenAI share identical envelope recovery, id/hash verification, placeholder checks, and retryability rules.
 /// </summary>
 internal static partial class TranslationResponseParser

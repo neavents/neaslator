@@ -13,7 +13,6 @@ public sealed class TranslationRouter : ITranslationRouter
 
     private static readonly Dictionary<string, (double InputPerMillion, double OutputPerMillion)> ProviderPricing = new()
     {
-        ["deepseek"] = (0.14, 0.28),
         ["gemini"] = (0.10, 0.40),
         ["openai"] = (0.15, 0.60),
         ["anthropic"] = (3.00, 15.00),
