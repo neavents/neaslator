@@ -1,3 +1,3 @@
 kustomize:
   images:
-  - neavents/neaslator=ghcr.io/neavents/neaslator:main@sha256:d8a7607fb051dfb90fe2cf12bbb215d83d9b28903c326cece91342a72e2c8c76
+  - neavents/neaslator=ghcr.io/neavents/neaslator:main@sha256:3b8e97e9be1257e3bd343eafaff67671ad5391237ef54f0a4aa65c10c673c043
