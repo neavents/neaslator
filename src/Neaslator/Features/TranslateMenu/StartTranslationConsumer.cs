@@ -27,6 +27,7 @@ public sealed class StartTranslationConsumer : IConsumer<StartTranslationCommand
     private readonly ITranslationCache _cache;
     private readonly ITranslationLanguagePolicySource _languagePolicies;
     private readonly ILogger<StartTranslationConsumer> _logger;
+    private readonly IBus? _bus;
 
     public StartTranslationConsumer(
         TranslationPipeline pipeline,
@@ -36,7 +37,8 @@ public sealed class StartTranslationConsumer : IConsumer<StartTranslationCommand
         IMenuDataProvider menuDataProvider,
         ITranslationCache cache,
         ITranslationLanguagePolicySource languagePolicies,
-        ILogger<StartTranslationConsumer> logger)
+        ILogger<StartTranslationConsumer> logger,
+        IBus? bus = null)
     {
         _pipeline = pipeline;
         _db = dbContext;
@@ -46,6 +48,7 @@ public sealed class StartTranslationConsumer : IConsumer<StartTranslationCommand
         _cache = cache;
         _languagePolicies = languagePolicies;
         _logger = logger;
+        _bus = bus;
     }
 
     public async Task Consume(ConsumeContext<StartTranslationCommand> context)
@@ -153,7 +156,7 @@ public sealed class StartTranslationConsumer : IConsumer<StartTranslationCommand
             int plannedUnitCount = CollectTranslatableLookupKeys(currentSnapshot).Count;
             if (plannedTargetCodes.Count > 0)
             {
-                await _publisher.Publish(new MenuTranslationStartedEvent
+                await SafePublishStartedAsync(new MenuTranslationStartedEvent
                 {
                     MenuId = command.MenuId,
                     OwnerId = command.OwnerId,
@@ -163,7 +166,6 @@ public sealed class StartTranslationConsumer : IConsumer<StartTranslationCommand
                     TotalUnits = plannedUnitCount,
                     StartedAt = startedAt,
                 }, context.CancellationToken);
-                await _db.SaveChangesAsync(context.CancellationToken);
 
                 await SafeNotifyOwnerAsync(command.OwnerId, new TranslationStatusNotification(
                     command.MenuId,
@@ -428,6 +430,7 @@ public sealed class StartTranslationConsumer : IConsumer<StartTranslationCommand
                         StringComparer.OrdinalIgnoreCase);
 
             DateTimeOffset completedAt = DateTimeOffset.UtcNow;
+            if (completedAt <= startedAt) completedAt = startedAt.AddMilliseconds(1);
             translationRevision = Math.Max(translationRevision, completedAt.ToUnixTimeMilliseconds());
 
             using (Activity? publishActivity = NeaslatorActivitySources.Saga.StartActivity("publish_completion_event"))
@@ -574,6 +577,19 @@ public sealed class StartTranslationConsumer : IConsumer<StartTranslationCommand
                 hash *= 1099511628211L;
             }
             return hash;
+        }
+    }
+
+    private async Task SafePublishStartedAsync(MenuTranslationStartedEvent startedEvent, CancellationToken ct)
+    {
+        if (_bus is null) return;
+        try
+        {
+            await _bus.Publish(startedEvent, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Best-effort MenuTranslationStartedEvent publish failed for menu {MenuId}", startedEvent.MenuId);
         }
     }
 

@@ -189,6 +189,7 @@ builder.Services.AddMassTransit(cfg =>
     cfg.AddEntityFrameworkOutbox<NeaslatorDbContext>(o =>
     {
         o.UsePostgres();
+        o.IsolationLevel = System.Data.IsolationLevel.ReadCommitted;
         o.UseBusOutbox();
     });
 
