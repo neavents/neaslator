@@ -16,4 +16,5 @@ public sealed record TranslationBatchItem
     public required long SourceHash { get; init; }
     public required string Name { get; init; }
     public string? Description { get; init; }
+    public string? Kind { get; init; }
 }

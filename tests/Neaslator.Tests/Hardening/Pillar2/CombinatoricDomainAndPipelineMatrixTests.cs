@@ -45,16 +45,16 @@ public sealed class CombinatoricDomainAndPipelineMatrixTests : IDisposable
         [
             ("tr_iskender", "İskender Kebap", "  I\u0307skender\u200B  Kebap\uFEFF "),
             ("tr_corba", "Yoğurtlu Çorba", "\tYog\u0306urtlu\u00A0C\u0327orba\n"),
-            ("tr_sis", "Şiş Tavuk", "S\u0327is\u0327\u200C   Tavuk"),
-            ("tr_kadayif", "Fıstıklı Kadayıf", "Fıstıklı\u200D\u00AD  Kadayıf"),
+            ("tr_sis", "Şiş Tavuk", "S\u0327is\u0327\u200B   Tavuk"),
+            ("tr_kadayif", "Fıstıklı Kadayıf", "Fıstıklı\u00AD  Kadayıf"),
             ("tr_oglen", "Öğle Menüsü", "O\u0308g\u0306le\u2003Menu\u0308su\u0308"),
             ("fr_creme", "Crème Brûlée", "Cre\u0300me\u200B  Bru\u0302le\u0301e"),
             ("fr_cafe", "Café au Lait", "Cafe\u0301\t\tau\r\nLait"),
             ("de_spaetzle", "Käsespätzle", "Ka\u0308sespa\u0308tzle\u2060"),
             ("es_jalapeno", "Jalapeño Nachos", "Jalapen\u0303o\u3000Nachos"),
             ("it_tiramisu", "Tiramisù Classico", "Tiramisu\u0300  Classico\u2028"),
-            ("pt_feijoada", "Feijão Preto", "Feija\u0303o\u200E Preto\u200F"),
-            ("ar_kebab", "كباب مشوي", "  كباب\u061C  مشوي\u200F "),
+            ("pt_feijoada", "Feijão Preto", "Feija\u0303o\u200B Preto\uFEFF"),
+            ("ar_kebab", "كباب مشوي", "  كباب\u200B  مشوي\uFEFF "),
             ("ja_ramen", "特製ラーメン", "特製\u200Bラーメン"),
             ("ko_bibimbap", "돌솥 비빔밥", "돌솥\u200B  비빔밥"),
             ("zh_dimsum", "小籠包", " 小籠包\uFEFF "),
@@ -87,8 +87,8 @@ public sealed class CombinatoricDomainAndPipelineMatrixTests : IDisposable
     {
         char[] invisibles =
         [
-            '\u200B', '\u200C', '\u200D', '\uFEFF', '\u200E', '\u200F',
-            '\u2028', '\u2029', '\u00AD', '\u034F', '\u061C', '\u2060',
+            '\u200B', '\uFEFF',
+            '\u2028', '\u2029', '\u00AD', '\u034F', '\u2060',
             '\u2061', '\u2062', '\u2063', '\u2064', '\u206A', '\u206B',
             '\u206C', '\u206D', '\u206E', '\u206F'
         ];
@@ -176,12 +176,12 @@ public sealed class CombinatoricDomainAndPipelineMatrixTests : IDisposable
         ITranslationProvider provider = Substitute.For<ITranslationProvider>();
         provider.ProviderName.Returns("deepseek");
         provider.Tier.Returns(TranslationProviderTier.Primary);
-        provider.MaxBatchSize.Returns(20);
+        provider.MaxBatchSize.Returns(120);
         provider.TranslateBatchAsync(Arg.Any<TranslationBatchRequest>(), Arg.Any<CancellationToken>())
             .Returns(ci =>
             {
                 TranslationBatchRequest req = ci.ArgAt<TranslationBatchRequest>(0);
-                req.Items.Count.Should().BeLessThanOrEqualTo(20);
+                req.Items.Count.Should().BeLessThanOrEqualTo(TranslationBatchPlanner.MaxUnitsPerSingleRequest);
                 return new TranslationBatchResult
                 {
                     IsSuccess = true,

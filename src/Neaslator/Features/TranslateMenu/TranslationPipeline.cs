@@ -14,26 +14,30 @@ namespace Neaslator.Features.TranslateMenu;
 
 public sealed class TranslationPipeline
 {
-    private const int MaxBatchSize = 20;
-
     private readonly NeaslatorDbContext _db;
     private readonly ITranslationCache _cache;
     private readonly ITranslationRouter _router;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<TranslationPipeline> _logger;
+    private readonly int _safeOutputTokenBudget;
+    private readonly int _maxUnitsPerBatch;
 
     public TranslationPipeline(
         NeaslatorDbContext dbContext,
         ITranslationCache cache,
         ITranslationRouter router,
         IServiceScopeFactory scopeFactory,
-        ILogger<TranslationPipeline> logger)
+        ILogger<TranslationPipeline> logger,
+        int safeOutputTokenBudget = TranslationBatchPlanner.DefaultSafeOutputTokenBudget,
+        int maxUnitsPerBatch = TranslationBatchPlanner.MaxUnitsPerSingleRequest)
     {
         _db = dbContext;
         _cache = cache;
         _router = router;
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _safeOutputTokenBudget = safeOutputTokenBudget;
+        _maxUnitsPerBatch = maxUnitsPerBatch;
     }
 
     public async Task<TranslationPipelineResult> ExecuteAsync(
@@ -44,15 +48,27 @@ public sealed class TranslationPipeline
         string cuisineType,
         CancellationToken cancellationToken,
         string? targetLanguageCode = null,
-        TranslationLanguagePolicy? languagePolicy = null)
+        TranslationLanguagePolicy? languagePolicy = null,
+        Func<LanguageResult, int, int, int, CancellationToken, Task>? onLanguageCompleted = null)
     {
         long pipelineStartTicks = Stopwatch.GetTimestamp();
+        string normalizedSourceLang = TranslationCacheKeys.NormalizeLanguage(sourceLanguageCode);
+        string? normalizedTargetLang = string.IsNullOrWhiteSpace(targetLanguageCode)
+            ? null
+            : TranslationCacheKeys.NormalizeLanguage(targetLanguageCode);
 
         using Activity? activity = NeaslatorActivitySources.Pipeline.StartActivity("TranslationPipeline.Execute");
-        activity?.SetTag("neaslator.source_language", sourceLanguageCode);
+        activity?.SetTag("neaslator.source_language", normalizedSourceLang);
         activity?.SetTag("neaslator.venue_type", venueType);
         activity?.SetTag("neaslator.cuisine_type", cuisineType);
         activity?.SetTag("neaslator.has_previous_snapshot", previousSnapshot is not null);
+
+        if (previousSnapshot is not null
+            && !string.IsNullOrWhiteSpace(previousSnapshot.SourceLanguageCode)
+            && !string.Equals(TranslationCacheKeys.NormalizeLanguage(previousSnapshot.SourceLanguageCode), normalizedSourceLang, StringComparison.Ordinal))
+        {
+            previousSnapshot = null;
+        }
 
         int totalSections = currentSnapshot.Sections.Count;
         int totalItems = currentSnapshot.Sections.Sum(s => s.Items.Count);
@@ -62,7 +78,7 @@ public sealed class TranslationPipeline
         IReadOnlyList<TranslationUnit> changedUnits;
         using (Activity? diffActivity = NeaslatorActivitySources.Pipeline.StartActivity("compute_diff"))
         {
-            changedUnits = DiffEngine.ComputeDiff(currentSnapshot, previousSnapshot);
+            changedUnits = TranslationBatchPlanner.Deduplicate(DiffEngine.ComputeDiff(currentSnapshot, previousSnapshot));
             diffActivity?.SetTag("neaslator.diff.total_sections", totalSections);
             diffActivity?.SetTag("neaslator.diff.total_items", totalItems);
             diffActivity?.SetTag("neaslator.diff.changed_units", changedUnits.Count);
@@ -74,7 +90,37 @@ public sealed class TranslationPipeline
 
         NeaslatorMetrics.PipelineDiffChangedUnits.Add(changedUnits.Count);
 
-        if (changedUnits.Count == 0)
+        List<SupportedLanguage> targetLanguages = await _db.SupportedLanguages
+            .Where(l => l.IsActive && l.Code != normalizedSourceLang)
+            .Where(l => normalizedTargetLang == null || l.Code == normalizedTargetLang)
+            .OrderBy(l => l.SortOrder)
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+
+        if (normalizedTargetLang is not null && targetLanguages.Count == 0)
+        {
+            _logger.LogWarning(
+                "Requested target language {TargetLanguage} is not an active target for source "
+                + "{SourceLanguage}; nothing to translate.",
+                normalizedTargetLang, normalizedSourceLang);
+        }
+
+        TranslationLanguagePolicy policy = languagePolicy ?? TranslationLanguagePolicy.Unrestricted;
+        List<string> targetCodes = policy.FilterTargetLanguages(
+            targetLanguages.Select(l => TranslationCacheKeys.NormalizeLanguage(l.Code)));
+        activity?.SetTag("neaslator.target_languages_count", targetCodes.Count);
+        activity?.SetTag("neaslator.languages_restricted", policy.Allowed is not null || policy.MaxLanguages.HasValue);
+        if (policy.MaxLanguages is { } planCap)
+            activity?.SetTag("neaslator.languages_plan_cap", planCap);
+
+        HashSet<string>? prevCompleted = previousSnapshot?.CompletedLanguages is { } prevList
+            ? new HashSet<string>(prevList.Select(TranslationCacheKeys.NormalizeLanguage), StringComparer.Ordinal)
+            : null;
+        List<string> missingLanguages = prevCompleted is null
+            ? []
+            : targetCodes.Where(c => !prevCompleted.Contains(c)).ToList();
+
+        if (changedUnits.Count == 0 && missingLanguages.Count == 0)
         {
             activity?.SetTag("neaslator.result", "no_changes");
             activity?.AddEvent(new ActivityEvent("no_changes_detected"));
@@ -87,36 +133,6 @@ public sealed class TranslationPipeline
                 Results = []
             };
         }
-
-        // Every active language except the source, narrowed to one when the caller named one.
-        //
-        // A publish names none and wants the lot. A person pressing Translate picked a language in
-        // the dashboard, and that choice used to be discarded two hops upstream — so asking for
-        // German re-ran all twenty-nine, which is both surprising and expensive.
-        //
-        // The source is still excluded even when named explicitly: translating a menu into the
-        // language it is already written in produces the same text at provider cost.
-        List<SupportedLanguage> targetLanguages = await _db.SupportedLanguages
-            .Where(l => l.IsActive && l.Code != sourceLanguageCode)
-            .Where(l => targetLanguageCode == null || l.Code == targetLanguageCode)
-            .OrderBy(l => l.SortOrder)
-            .AsNoTracking()
-            .ToListAsync(cancellationToken);
-
-        if (targetLanguageCode is not null && targetLanguages.Count == 0)
-        {
-            // Named a language that is inactive, unknown, or is the source. Saying so beats
-            // returning 0/0, which is indistinguishable from "there was nothing to translate".
-            _logger.LogWarning(
-                "Requested target language {TargetLanguage} is not an active target for source "
-                + "{SourceLanguage}; nothing to translate.",
-                targetLanguageCode, sourceLanguageCode);
-        }
-
-        TranslationLanguagePolicy policy = languagePolicy ?? TranslationLanguagePolicy.Unrestricted;
-        List<string> targetCodes = targetLanguages.Select(l => l.Code).Where(policy.Permits).ToList();
-        activity?.SetTag("neaslator.target_languages_count", targetCodes.Count);
-        activity?.SetTag("neaslator.languages_restricted", policy.Allowed is not null);
 
         if (targetCodes.Count == 0)
         {
@@ -131,7 +147,19 @@ public sealed class TranslationPipeline
             };
         }
 
+        IReadOnlyList<TranslationUnit> fullUnits = missingLanguages.Count > 0
+            ? TranslationBatchPlanner.Deduplicate(DiffEngine.ComputeDiff(currentSnapshot, previousSnapshot: null))
+            : changedUnits;
+
+        List<string> deltaLanguages = missingLanguages.Count > 0
+            ? targetCodes.Where(c => prevCompleted!.Contains(c)).ToList()
+            : targetCodes;
+
+        List<string> activeTargetCodes = changedUnits.Count > 0 ? targetCodes : missingLanguages;
+
         Dictionary<string, List<TranslationUnit>> cacheMissesByLanguage = [];
+        Dictionary<string, int> totalUnitsByLanguage = new(StringComparer.Ordinal);
+        Dictionary<string, int> cachedUnitsByLanguage = new(StringComparer.Ordinal);
         int l1Hits = 0;
         int l2Hits = 0;
         int totalMisses = 0;
@@ -139,42 +167,57 @@ public sealed class TranslationPipeline
 
         using (Activity? cacheActivity = NeaslatorActivitySources.Cache.StartActivity("resolve_cache"))
         {
-            foreach (TranslationUnit unit in changedUnits)
+            if (changedUnits.Count > 0 && deltaLanguages.Count > 0)
+                await ResolveCacheForLanguagesAsync(changedUnits, normalizedSourceLang, deltaLanguages, cancellationToken);
+
+            if (missingLanguages.Count > 0 && fullUnits.Count > 0)
+                await ResolveCacheForLanguagesAsync(fullUnits, normalizedSourceLang, missingLanguages, cancellationToken);
+
+            async Task ResolveCacheForLanguagesAsync(
+                IReadOnlyList<TranslationUnit> unitsToCheck,
+                string srcLang,
+                IReadOnlyList<string> langs,
+                CancellationToken ct)
             {
-                IReadOnlyList<CacheLookupResult> lookupResults = await _cache.LookupAsync(
-                    unit.SourceHash,
-                    unit.NormalizedSourceText,
-                    sourceLanguageCode,
-                    targetCodes,
-                    cancellationToken);
+                List<BatchCacheLookupKey> keys = unitsToCheck
+                    .Select(u => new BatchCacheLookupKey(u.SourceHash, u.NormalizedSourceText))
+                    .ToList();
 
-                foreach (CacheLookupResult result in lookupResults)
+                IReadOnlyDictionary<(long SourceHash, string TargetLanguageCode), CacheLookupResult> batchMap =
+                    await _cache.LookupBatchOrFallbackAsync(keys, srcLang, langs, ct);
+
+                foreach (TranslationUnit unit in unitsToCheck)
                 {
-                    totalLookups++;
-
-                    NeaslatorMetrics.CacheLookups.Add(1,
-                        new("level", result.Source == CacheSource.L1Garnet ? "l1" : result.Source == CacheSource.L2PostgreSql ? "l2" : "miss"),
-                        new("result", result.Translation is not null ? "hit" : "miss"));
-
-                    if (result.Source == CacheSource.Miss)
+                    foreach (string lang in langs)
                     {
-                        totalMisses++;
-                        if (!cacheMissesByLanguage.TryGetValue(result.TargetLanguageCode, out List<TranslationUnit>? misses))
+                        CacheLookupResult result = batchMap.TryGetValue((unit.SourceHash, lang), out CacheLookupResult? found)
+                            ? found
+                            : new CacheLookupResult(lang, null, CacheSource.Miss);
+
+                        totalLookups++;
+                        totalUnitsByLanguage[lang] = totalUnitsByLanguage.GetValueOrDefault(lang) + 1;
+                        NeaslatorMetrics.CacheLookups.Add(1,
+                            new("level", result.Source == CacheSource.L1Garnet ? "l1" : result.Source == CacheSource.L2PostgreSql ? "l2" : "miss"),
+                            new("result", result.Translation is not null ? "hit" : "miss"));
+
+                        if (result.Source == CacheSource.Miss)
                         {
-                            misses = [];
-                            cacheMissesByLanguage[result.TargetLanguageCode] = misses;
+                            totalMisses++;
+                            if (!cacheMissesByLanguage.TryGetValue(lang, out List<TranslationUnit>? misses))
+                            {
+                                misses = [];
+                                cacheMissesByLanguage[lang] = misses;
+                            }
+                            misses.Add(unit);
                         }
-                        misses.Add(unit);
-                    }
-                    else
-                    {
-                        if (result.Source == CacheSource.L1Garnet)
-                            l1Hits++;
                         else
-                            l2Hits++;
-
-                        NeaslatorMetrics.ItemsProcessed.Add(1,
-                            new KeyValuePair<string, object?>("source", result.Source == CacheSource.L1Garnet ? "cache_l1" : "cache_l2"));
+                        {
+                            cachedUnitsByLanguage[lang] = cachedUnitsByLanguage.GetValueOrDefault(lang) + 1;
+                            if (result.Source == CacheSource.L1Garnet) l1Hits++;
+                            else l2Hits++;
+                            NeaslatorMetrics.ItemsProcessed.Add(1,
+                                new KeyValuePair<string, object?>("source", result.Source == CacheSource.L1Garnet ? "cache_l1" : "cache_l2"));
+                        }
                     }
                 }
             }
@@ -196,29 +239,61 @@ public sealed class TranslationPipeline
         {
             activity?.SetTag("neaslator.result", "fully_cached");
             activity?.AddEvent(new ActivityEvent("all_translations_cached"));
-            NeaslatorMetrics.PipelineLanguagesPerRun.Record(targetCodes.Count);
-            RecordPipelineDuration(pipelineStartTicks, targetCodes.Count);
+            NeaslatorMetrics.PipelineLanguagesPerRun.Record(activeTargetCodes.Count);
+            RecordPipelineDuration(pipelineStartTicks, activeTargetCodes.Count);
+            List<LanguageResult> cachedResults = activeTargetCodes.Select(c => new LanguageResult
+            {
+                TargetLanguageCode = c,
+                IsSuccess = true,
+                TotalUnits = totalUnitsByLanguage.GetValueOrDefault(c),
+                TranslatedUnits = totalUnitsByLanguage.GetValueOrDefault(c),
+                CachedUnits = cachedUnitsByLanguage.GetValueOrDefault(c),
+            }).ToList();
+
+            if (onLanguageCompleted is not null)
+            {
+                for (int i = 0; i < cachedResults.Count; i++)
+                {
+                    await SafeReportProgressAsync(
+                        onLanguageCompleted, cachedResults[i], cachedResults.Count, i + 1, 0, cancellationToken);
+                }
+            }
+
             return new TranslationPipelineResult
             {
-                TotalLanguages = targetCodes.Count,
-                CompletedLanguages = targetCodes.Count,
+                TotalLanguages = activeTargetCodes.Count,
+                CompletedLanguages = activeTargetCodes.Count,
                 FailedLanguages = 0,
-                Results = targetCodes.Select(c => new LanguageResult
-                {
-                    TargetLanguageCode = c,
-                    IsSuccess = true
-                }).ToList()
+                Results = cachedResults
             };
         }
 
         List<LanguageResult> results = [];
-        int completedCount = targetCodes.Count - cacheMissesByLanguage.Count;
+        int completedCount = activeTargetCodes.Count - cacheMissesByLanguage.Count;
         int failedCount = 0;
+        int totalActiveLanguages = activeTargetCodes.Count;
 
-        foreach (string code in targetCodes)
+        int initialCachedReported = 0;
+        foreach (string code in activeTargetCodes)
         {
             if (!cacheMissesByLanguage.ContainsKey(code))
-                results.Add(new LanguageResult { TargetLanguageCode = code, IsSuccess = true });
+            {
+                LanguageResult cachedLangResult = new()
+                {
+                    TargetLanguageCode = code,
+                    IsSuccess = true,
+                    TotalUnits = totalUnitsByLanguage.GetValueOrDefault(code),
+                    TranslatedUnits = totalUnitsByLanguage.GetValueOrDefault(code),
+                    CachedUnits = cachedUnitsByLanguage.GetValueOrDefault(code),
+                };
+                results.Add(cachedLangResult);
+                initialCachedReported++;
+                if (onLanguageCompleted is not null)
+                {
+                    await SafeReportProgressAsync(
+                        onLanguageCompleted, cachedLangResult, totalActiveLanguages, initialCachedReported, 0, cancellationToken);
+                }
+            }
         }
 
         int totalBatchCount = 0;
@@ -239,11 +314,8 @@ public sealed class TranslationPipeline
                     string targetLang = kvp.Key;
                     List<TranslationUnit> units = kvp.Value;
 
-                    List<List<TranslationUnit>> chunks = [];
-                    for (int i = 0; i < units.Count; i += MaxBatchSize)
-                    {
-                        chunks.Add(units.GetRange(i, Math.Min(MaxBatchSize, units.Count - i)));
-                    }
+                    IReadOnlyList<IReadOnlyList<TranslationUnit>> chunks = TranslationBatchPlanner.PlanSingleLanguageBatches(
+                        units, targetLang, _safeOutputTokenBudget, _maxUnitsPerBatch);
 
                     Interlocked.Add(ref totalBatchCount, chunks.Count);
 
@@ -252,16 +324,16 @@ public sealed class TranslationPipeline
                         await using AsyncServiceScope scope = _scopeFactory.CreateAsyncScope();
                         ITranslationCache scopedCache = scope.ServiceProvider.GetRequiredService<ITranslationCache>();
 
-                        foreach (List<TranslationUnit> chunk in chunks)
+                        foreach (IReadOnlyList<TranslationUnit> chunk in chunks)
                         {
                             using Activity? batchActivity = NeaslatorActivitySources.Provider.StartActivity("translate_batch");
                             batchActivity?.SetTag("neaslator.batch.target_language", targetLang);
                             batchActivity?.SetTag("neaslator.batch.size", chunk.Count);
-                            batchActivity?.SetTag("neaslator.batch.source_language", sourceLanguageCode);
+                            batchActivity?.SetTag("neaslator.batch.source_language", normalizedSourceLang);
 
                             TranslationBatchRequest request = new()
                             {
-                                SourceLanguageCode = sourceLanguageCode,
+                                SourceLanguageCode = normalizedSourceLang,
                                 TargetLanguageCode = targetLang,
                                 VenueType = venueType,
                                 CuisineType = cuisineType,
@@ -270,7 +342,8 @@ public sealed class TranslationPipeline
                                 {
                                     SourceHash = u.SourceHash,
                                     Name = u.NormalizedSourceText,
-                                    Description = null
+                                    Description = null,
+                                    Kind = TranslationBatchPlanner.KindLabel(u.UnitType)
                                 }).ToList()
                             };
 
@@ -292,12 +365,15 @@ public sealed class TranslationPipeline
                                     TranslationUnit? matchingUnit = chunk.FirstOrDefault(u => u.SourceHash == translated.SourceHash);
                                     if (matchingUnit is null) continue;
 
+                                    string cleanTranslated = translated.TranslatedName.Replace("\0", string.Empty);
+                                    if (string.IsNullOrWhiteSpace(cleanTranslated)) continue;
+
                                     await scopedCache.StoreAsync(
                                         translated.SourceHash,
                                         matchingUnit.NormalizedSourceText,
-                                        sourceLanguageCode,
+                                        normalizedSourceLang,
                                         targetLang,
-                                        translated.TranslatedName,
+                                        cleanTranslated,
                                         batchResult.ProviderTier,
                                         batchResult.ProviderName,
                                         translated.ConfidenceScore,
@@ -312,38 +388,80 @@ public sealed class TranslationPipeline
                                 batchActivity?.AddEvent(new ActivityEvent("batch_failed",
                                     tags: new ActivityTagsCollection([ new("error", batchResult.ErrorMessage ?? "unknown") ])));
 
+                                LanguageResult failedResult = new()
+                                {
+                                    TargetLanguageCode = targetLang,
+                                    IsSuccess = false,
+                                    ErrorCode = batchResult.ErrorCode,
+                                    ErrorMessage = batchResult.ErrorMessage,
+                                    TotalUnits = totalUnitsByLanguage.GetValueOrDefault(targetLang),
+                                    TranslatedUnits = cachedUnitsByLanguage.GetValueOrDefault(targetLang),
+                                    CachedUnits = cachedUnitsByLanguage.GetValueOrDefault(targetLang),
+                                };
+                                int completedSnap, failedSnap;
                                 lock (results)
                                 {
-                                    results.Add(new LanguageResult
-                                    {
-                                        TargetLanguageCode = targetLang,
-                                        IsSuccess = false,
-                                        ErrorMessage = batchResult.ErrorMessage
-                                    });
+                                    results.Add(failedResult);
                                     failedCount++;
+                                    completedSnap = completedCount;
+                                    failedSnap = failedCount;
+                                }
+                                if (onLanguageCompleted is not null)
+                                {
+                                    await SafeReportProgressAsync(
+                                        onLanguageCompleted, failedResult, totalActiveLanguages, completedSnap, failedSnap, cancellationToken);
                                 }
                                 return;
                             }
                         }
 
+                        LanguageResult succeededResult = new()
+                        {
+                            TargetLanguageCode = targetLang,
+                            IsSuccess = true,
+                            TotalUnits = totalUnitsByLanguage.GetValueOrDefault(targetLang),
+                            TranslatedUnits = totalUnitsByLanguage.GetValueOrDefault(targetLang),
+                            CachedUnits = cachedUnitsByLanguage.GetValueOrDefault(targetLang),
+                        };
+                        int doneCompletedSnap, doneFailedSnap;
                         lock (results)
                         {
-                            results.Add(new LanguageResult { TargetLanguageCode = targetLang, IsSuccess = true });
+                            results.Add(succeededResult);
                             completedCount++;
+                            doneCompletedSnap = completedCount;
+                            doneFailedSnap = failedCount;
+                        }
+                        if (onLanguageCompleted is not null)
+                        {
+                            await SafeReportProgressAsync(
+                                onLanguageCompleted, succeededResult, totalActiveLanguages, doneCompletedSnap, doneFailedSnap, cancellationToken);
                         }
                     }
                     catch (Exception ex)
                     {
                         _logger.LogError(ex, "Translation failed for language {Language}", targetLang);
+                        LanguageResult exceptionResult = new()
+                        {
+                            TargetLanguageCode = targetLang,
+                            IsSuccess = false,
+                            ErrorCode = "pipeline_exception",
+                            ErrorMessage = ex.Message,
+                            TotalUnits = totalUnitsByLanguage.GetValueOrDefault(targetLang),
+                            TranslatedUnits = cachedUnitsByLanguage.GetValueOrDefault(targetLang),
+                            CachedUnits = cachedUnitsByLanguage.GetValueOrDefault(targetLang),
+                        };
+                        int exCompletedSnap, exFailedSnap;
                         lock (results)
                         {
-                            results.Add(new LanguageResult
-                            {
-                                TargetLanguageCode = targetLang,
-                                IsSuccess = false,
-                                ErrorMessage = ex.Message
-                            });
+                            results.Add(exceptionResult);
                             failedCount++;
+                            exCompletedSnap = completedCount;
+                            exFailedSnap = failedCount;
+                        }
+                        if (onLanguageCompleted is not null)
+                        {
+                            await SafeReportProgressAsync(
+                                onLanguageCompleted, exceptionResult, totalActiveLanguages, exCompletedSnap, exFailedSnap, cancellationToken);
                         }
                     }
                 }
@@ -360,7 +478,7 @@ public sealed class TranslationPipeline
             translateActivity?.SetTag("neaslator.translation.failed", failedCount);
         }
 
-        activity?.SetTag("neaslator.result.total_languages", targetCodes.Count);
+        activity?.SetTag("neaslator.result.total_languages", activeTargetCodes.Count);
         activity?.SetTag("neaslator.result.completed", completedCount);
         activity?.SetTag("neaslator.result.failed", failedCount);
         activity?.SetTag("neaslator.result", failedCount == 0 ? "success" : completedCount > 0 ? "partial" : "failed");
@@ -368,16 +486,34 @@ public sealed class TranslationPipeline
         if (failedCount > 0 && completedCount == 0)
             activity?.SetStatus(ActivityStatusCode.Error, "All language translations failed");
 
-        NeaslatorMetrics.PipelineLanguagesPerRun.Record(targetCodes.Count);
-        RecordPipelineDuration(pipelineStartTicks, targetCodes.Count);
+        NeaslatorMetrics.PipelineLanguagesPerRun.Record(activeTargetCodes.Count);
+        RecordPipelineDuration(pipelineStartTicks, activeTargetCodes.Count);
 
         return new TranslationPipelineResult
         {
-            TotalLanguages = targetCodes.Count,
+            TotalLanguages = activeTargetCodes.Count,
             CompletedLanguages = completedCount,
             FailedLanguages = failedCount,
             Results = results
         };
+    }
+
+    private async Task SafeReportProgressAsync(
+        Func<LanguageResult, int, int, int, CancellationToken, Task> callback,
+        LanguageResult languageResult,
+        int totalLanguages,
+        int completedLanguages,
+        int failedLanguages,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await callback(languageResult, totalLanguages, completedLanguages, failedLanguages, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Progress callback failed for language {Language}; translation preserved", languageResult.TargetLanguageCode);
+        }
     }
 
     private static void RecordPipelineDuration(long startTicks, int languageCount)
@@ -400,5 +536,9 @@ public sealed class LanguageResult
 {
     public required string TargetLanguageCode { get; init; }
     public required bool IsSuccess { get; init; }
+    public string? ErrorCode { get; init; }
     public string? ErrorMessage { get; init; }
+    public int TotalUnits { get; init; }
+    public int TranslatedUnits { get; init; }
+    public int CachedUnits { get; init; }
 }

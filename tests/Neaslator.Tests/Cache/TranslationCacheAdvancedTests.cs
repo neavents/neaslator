@@ -155,7 +155,7 @@ public sealed class TranslationCacheAdvancedTests : IDisposable
 
         KeyValuePair<RedisKey, RedisValue>[] backfill = CapturedBackfill();
         backfill.Should().ContainSingle();
-        backfill[0].Key.ToString().Should().Be("neaslator:t:1003:it");
+        backfill[0].Key.ToString().Should().Be("neaslator:t:en:1003:it");
 
         CachedTranslation? written = JsonSerializer.Deserialize<CachedTranslation>((string)backfill[0].Value!);
         written.Should().NotBeNull();
@@ -196,7 +196,7 @@ public sealed class TranslationCacheAdvancedTests : IDisposable
 
         KeyValuePair<RedisKey, RedisValue>[] backfill = CapturedBackfill();
         backfill.Should().ContainSingle();
-        backfill[0].Key.ToString().Should().Be("neaslator:t:1005:fr");
+        backfill[0].Key.ToString().Should().Be("neaslator:t:en:1005:fr");
 
         await using NeaslatorDbContext verify = FreshContext();
         (await verify.TranslationMemory.AsNoTracking().FirstAsync(e => e.Id == idFr)).HitCount.Should().Be(1);

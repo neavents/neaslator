@@ -137,7 +137,9 @@ public sealed class PromptAndResponseParserMatrixTests
         doc.RootElement.GetProperty("section_name").GetString().Should().Be("Meze \"Özel\" \\ Şef");
         JsonElement items = doc.RootElement.GetProperty("items");
         items.GetArrayLength().Should().Be(2);
-        items[0].GetProperty("hash").GetInt64().Should().Be(-1234567890123456L);
-        items[1].GetProperty("hash").GetInt64().Should().Be(long.MaxValue);
+        items[0].GetProperty("id").GetInt32().Should().Be(0);
+        items[1].GetProperty("id").GetInt32().Should().Be(1);
+        items[0].TryGetProperty("hash", out _).Should().BeFalse("source hash is omitted to save input tokens");
+        items[1].TryGetProperty("hash", out _).Should().BeFalse();
     }
 }

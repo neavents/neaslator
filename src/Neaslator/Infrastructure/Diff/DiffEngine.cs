@@ -32,11 +32,12 @@ public static class DiffEngine
         {
             foreach (SectionSnapshot section in currentSnapshot.Sections)
             {
-                if (!section.DoNotTranslateName)
-                    AddSectionUnit(units, section);
+                AddSectionUnits(units, section);
                 foreach (ItemSnapshot item in section.Items)
                 {
                     AddItemUnits(units, item, section.Id);
+                    foreach (PortionOptionSnapshot portion in item.Portions)
+                        AddPortionUnit(units, portion, section.Id);
                     foreach (SubItemSnapshot subItem in item.SubItems)
                         AddSubItemUnits(units, subItem, section.Id);
                 }
@@ -51,11 +52,12 @@ public static class DiffEngine
         {
             if (!previousSections.TryGetValue(currentSection.Id, out SectionSnapshot? prevSection))
             {
-                if (!currentSection.DoNotTranslateName)
-                    AddSectionUnit(units, currentSection);
+                AddSectionUnits(units, currentSection);
                 foreach (ItemSnapshot item in currentSection.Items)
                 {
                     AddItemUnits(units, item, currentSection.Id);
+                    foreach (PortionOptionSnapshot portion in item.Portions)
+                        AddPortionUnit(units, portion, currentSection.Id);
                     foreach (SubItemSnapshot subItem in item.SubItems)
                         AddSubItemUnits(units, subItem, currentSection.Id);
                 }
@@ -70,6 +72,14 @@ public static class DiffEngine
                     AddSectionUnit(units, currentSection);
             }
 
+            if (!currentSection.DoNotTranslateDescription && !string.IsNullOrWhiteSpace(currentSection.Description))
+            {
+                string curSecDesc = TextNormalizer.Normalize(currentSection.Description.AsSpan());
+                string prevSecDesc = TextNormalizer.Normalize((prevSection.Description ?? "").AsSpan());
+                if (!curSecDesc.Equals(prevSecDesc, StringComparison.Ordinal))
+                    AddSectionDescriptionUnit(units, currentSection);
+            }
+
             Dictionary<Ulid, ItemSnapshot> previousItems =
                 IndexById(prevSection.Items, i => i.Id);
 
@@ -78,6 +88,8 @@ public static class DiffEngine
                 if (!previousItems.TryGetValue(currentItem.Id, out ItemSnapshot? prevItem))
                 {
                     AddItemUnits(units, currentItem, currentSection.Id);
+                    foreach (PortionOptionSnapshot portion in currentItem.Portions)
+                        AddPortionUnit(units, portion, currentSection.Id);
                     foreach (SubItemSnapshot subItem in currentItem.SubItems)
                         AddSubItemUnits(units, subItem, currentSection.Id);
                     continue;
@@ -98,6 +110,23 @@ public static class DiffEngine
                     if (!curDesc.Equals(prevDesc, StringComparison.Ordinal) &&
                         !string.IsNullOrEmpty(currentItem.Description))
                         AddDescriptionUnit(units, currentItem, currentSection.Id);
+                }
+
+                Dictionary<Ulid, PortionOptionSnapshot> previousPortions =
+                    IndexById(prevItem.Portions, p => p.Id);
+
+                foreach (PortionOptionSnapshot currentPortion in currentItem.Portions)
+                {
+                    if (!previousPortions.TryGetValue(currentPortion.Id, out PortionOptionSnapshot? prevPortion))
+                    {
+                        AddPortionUnit(units, currentPortion, currentSection.Id);
+                        continue;
+                    }
+
+                    string curPortion = TextNormalizer.Normalize(currentPortion.Label);
+                    string prevPortionNorm = TextNormalizer.Normalize(prevPortion.Label);
+                    if (!curPortion.Equals(prevPortionNorm, StringComparison.Ordinal))
+                        AddPortionUnit(units, currentPortion, currentSection.Id);
                 }
 
                 Dictionary<Ulid, SubItemSnapshot> previousSubItems =
@@ -232,6 +261,14 @@ public static class DiffEngine
         return map;
     }
 
+    private static void AddSectionUnits(List<TranslationUnit> units, SectionSnapshot section)
+    {
+        if (!section.DoNotTranslateName)
+            AddSectionUnit(units, section);
+        if (!section.DoNotTranslateDescription && !string.IsNullOrWhiteSpace(section.Description))
+            AddSectionDescriptionUnit(units, section);
+    }
+
     private static void AddSectionUnit(List<TranslationUnit> units, SectionSnapshot section)
     {
         string normalized = TextNormalizer.Normalize(section.Name);
@@ -244,6 +281,36 @@ public static class DiffEngine
             UnitType = TranslationUnitType.SectionName,
             ParentSectionId = section.Id,
             ItemId = Ulid.Empty
+        });
+    }
+
+    private static void AddSectionDescriptionUnit(List<TranslationUnit> units, SectionSnapshot section)
+    {
+        string normalized = TextNormalizer.Normalize((section.Description ?? "").AsSpan());
+        if (normalized.Length == 0)
+            return;
+        units.Add(new TranslationUnit
+        {
+            SourceHash = TranslationHasher.ComputeHash(normalized),
+            NormalizedSourceText = normalized,
+            UnitType = TranslationUnitType.SectionDescription,
+            ParentSectionId = section.Id,
+            ItemId = Ulid.Empty
+        });
+    }
+
+    private static void AddPortionUnit(List<TranslationUnit> units, PortionOptionSnapshot portion, Ulid sectionId)
+    {
+        string normalized = TextNormalizer.Normalize(portion.Label);
+        if (normalized.Length == 0)
+            return;
+        units.Add(new TranslationUnit
+        {
+            SourceHash = TranslationHasher.ComputeHash(normalized),
+            NormalizedSourceText = normalized,
+            UnitType = TranslationUnitType.PortionName,
+            ParentSectionId = sectionId,
+            ItemId = portion.Id
         });
     }
 

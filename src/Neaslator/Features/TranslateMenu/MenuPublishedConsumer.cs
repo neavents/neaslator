@@ -46,7 +46,9 @@ public sealed class MenuPublishedConsumer : IConsumer<MenuPublishedEvent>
 
         if (!isFirst)
         {
-            await db.KeyExpireAsync(debounceKey, _debounceWindow);
+            // Fixed-window coalesce: do NOT extend TTL past the scheduled fire time, otherwise
+            // edits arriving right after the first scheduled run execute get coalesced into a
+            // key that no scheduled job will ever pick up again.
             activity?.SetTag("neaslator.debounce.coalesced", true);
             activity?.AddEvent(new ActivityEvent("debounce_coalesced",
                 tags: new ActivityTagsCollection([

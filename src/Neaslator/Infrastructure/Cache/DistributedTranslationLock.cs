@@ -27,18 +27,29 @@ public sealed class DistributedTranslationLock
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
+    public Task<LockResult> TryAcquireAsync(
+        long sourceHash,
+        string targetLanguageCode,
+        CancellationToken cancellationToken) =>
+        TryAcquireAsync(string.Empty, sourceHash, targetLanguageCode, cancellationToken);
+
     public async Task<LockResult> TryAcquireAsync(
+        string sourceLanguageCode,
         long sourceHash,
         string targetLanguageCode,
         CancellationToken cancellationToken)
     {
         using Activity? activity = NeaslatorActivitySources.Lock.StartActivity("DistributedLock.Acquire");
         activity?.SetTag("neaslator.lock.source_hash", sourceHash);
+        activity?.SetTag("neaslator.lock.source_language", sourceLanguageCode);
         activity?.SetTag("neaslator.lock.target_language", targetLanguageCode);
         activity?.SetTag("neaslator.lock.ttl_seconds", _lockTtl.TotalSeconds);
 
         IDatabase db = _garnet.GetDatabase();
-        string lockKey = $"neaslator:lock:{sourceHash}:{targetLanguageCode}";
+        string normalizedTarget = TranslationCacheKeys.NormalizeLanguage(targetLanguageCode);
+        string lockKey = string.IsNullOrWhiteSpace(sourceLanguageCode)
+            ? $"neaslator:lock:{sourceHash}:{normalizedTarget}"
+            : TranslationCacheKeys.Lock(sourceLanguageCode, sourceHash, normalizedTarget);
         string lockValue = Guid.NewGuid().ToString("N");
 
         bool acquired = await db.StringSetAsync(lockKey, lockValue, _lockTtl, When.NotExists);
@@ -48,7 +59,7 @@ public sealed class DistributedTranslationLock
             activity?.SetTag("neaslator.lock.outcome", "acquired");
             activity?.AddEvent(new ActivityEvent("lock_acquired_first_attempt"));
             NeaslatorMetrics.LockAcquiredTotal.Add(1,
-                new KeyValuePair<string, object?>("target_language", targetLanguageCode));
+                new KeyValuePair<string, object?>("target_language", normalizedTarget));
             return LockResult.Acquired(lockKey, lockValue);
         }
 
@@ -58,7 +69,9 @@ public sealed class DistributedTranslationLock
                 new("wait_timeout_seconds", _waitTimeout.TotalSeconds)
             ])));
 
-        string cacheKey = $"neaslator:t:{sourceHash}:{targetLanguageCode}";
+        string cacheKey = string.IsNullOrWhiteSpace(sourceLanguageCode)
+            ? $"neaslator:t:{sourceHash}:{normalizedTarget}"
+            : TranslationCacheKeys.Entry(sourceLanguageCode, sourceHash, normalizedTarget);
         long startTicks = _timeProvider.GetTimestamp();
 
         while (_timeProvider.GetElapsedTime(startTicks) < _waitTimeout)

@@ -43,7 +43,9 @@ public sealed class CombinatoricCachePromptAndRouterDeepTests
         string venue, string cuisine, string itemText, int itemCount)
     {
         string sys = TranslationPromptBuilder.BuildSystemPrompt(venue, cuisine, "Turkish", "English");
-        sys.Should().Contain(venue).And.Contain(cuisine).And.Contain("translations");
+        sys.Should().Contain(TranslationPromptBuilder.SanitizeContext(venue, "Restaurant"))
+            .And.Contain(TranslationPromptBuilder.SanitizeContext(cuisine, "General"))
+            .And.Contain("translations");
 
         List<TranslationBatchItem> batch = Enumerable.Range(0, itemCount)
             .Select(idx => new TranslationBatchItem
@@ -61,7 +63,8 @@ public sealed class CombinatoricCachePromptAndRouterDeepTests
         itemsEl.GetArrayLength().Should().Be(itemCount);
         for (int idx = 0; idx < itemCount; idx++)
         {
-            itemsEl[idx].GetProperty("hash").GetInt64().Should().Be(1000L + idx);
+            itemsEl[idx].GetProperty("id").GetInt32().Should().Be(idx);
+            itemsEl[idx].TryGetProperty("hash", out _).Should().BeFalse();
             itemsEl[idx].GetProperty("name").GetString().Should().Be($"{itemText} #{idx}");
         }
     }

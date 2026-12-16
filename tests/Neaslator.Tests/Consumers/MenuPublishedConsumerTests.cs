@@ -83,7 +83,7 @@ public sealed class MenuPublishedConsumerTests
     }
 
     [Fact]
-    public async Task DuplicatePublishInWindow_Coalesces_ExtendsTtl()
+    public async Task DuplicatePublishInWindow_Coalesces_DoesNotExtendTtl()
     {
         IConnectionMultiplexer garnet = Garnet(setNxResult: false, out IDatabase redis);
         await using ServiceProvider provider = BuildHarness(garnet);
@@ -95,8 +95,8 @@ public sealed class MenuPublishedConsumerTests
 
             (await harness.Consumed.Any<MenuPublishedEvent>()).Should().BeTrue();
 
-            // Coalesced path extends the debounce window.
-            await redis.Received(1).KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<ExpireWhen>(), Arg.Any<CommandFlags>());
+            // Fixed-window coalesce must NOT call KeyExpireAsync (prevents sliding-TTL edit drop).
+            await redis.DidNotReceive().KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<ExpireWhen>(), Arg.Any<CommandFlags>());
         }
         finally
         {

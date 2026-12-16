@@ -57,8 +57,10 @@ public static class RetryEndpoint
             OwnerId = snapshot.OwnerId,
             TenantId = snapshot.TenantId,
             SourceLanguageCode = request.SourceLanguageCode,
+            TargetLanguageCode = string.IsNullOrWhiteSpace(request.TargetLanguageCode) ? null : request.TargetLanguageCode.Trim(),
             VenueType = request.VenueType,
             CuisineType = request.CuisineType,
+            IgnorePreviousSnapshot = true,
             TriggeredAt = (clock ?? TimeProvider.System).GetUtcNow()
         }, ct);
 
@@ -71,4 +73,5 @@ public static class RetryEndpoint
 public sealed record RetryTranslationRequest(
     string SourceLanguageCode,
     string VenueType,
-    string CuisineType);
+    string CuisineType,
+    string? TargetLanguageCode = null);

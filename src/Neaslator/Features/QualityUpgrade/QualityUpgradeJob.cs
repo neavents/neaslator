@@ -63,6 +63,17 @@ public sealed class QualityUpgradeJob : BackgroundService
         var cache = scope.ServiceProvider.GetRequiredService<ITranslationCache>();
         var translationLock = scope.ServiceProvider.GetService<DistributedTranslationLock>();
         var direct = scope.ServiceProvider.GetService<PostgresDirect>();
+        var registrations = scope.ServiceProvider.GetService<IReadOnlyList<ProviderRegistration>>();
+
+        // Guard against infinite 6-hourly burn loop: never spend tokens re-translating Tier 1 rows
+        // when no Tier 0 (Primary) provider is configured and closed-circuit.
+        if (registrations is not null && !HasAvailablePrimaryProvider(registrations))
+        {
+            activity?.SetTag("neaslator.quality.result", "no_primary_provider");
+            _tracker?.MarkCompleted(0, 0, 0);
+            _logger.LogInformation("Quality upgrade skipped: no Primary (Tier 0) provider is currently available.");
+            return;
+        }
 
         bool ran = await db.TryRunWithAdvisoryLockAsync(
             direct,
@@ -276,10 +287,7 @@ public sealed class QualityUpgradeJob : BackgroundService
             return;
         }
 
-        LockResult lease = await translationLock.TryAcquireAsync(sourceHash, targetLanguageCode, ct);
-        if (lease.Outcome == LockOutcome.ResolvedByPeer)
-            return;
-
+        LockResult lease = await translationLock.TryAcquireAsync(sourceLanguageCode, sourceHash, targetLanguageCode, ct);
         try
         {
             await cache.StoreAsync(
@@ -299,4 +307,11 @@ public sealed class QualityUpgradeJob : BackgroundService
                 await translationLock.ReleaseAsync(key, value);
         }
     }
+
+    internal static bool HasAvailablePrimaryProvider(IReadOnlyList<ProviderRegistration> registrations) =>
+        registrations.Any(r =>
+            r.IsAvailable
+            && r.Provider.Tier == TranslationProviderTier.Primary
+            && (r.CircuitStateProvider is null
+                || r.CircuitStateProvider.CircuitState != Polly.CircuitBreaker.CircuitState.Open));
 }

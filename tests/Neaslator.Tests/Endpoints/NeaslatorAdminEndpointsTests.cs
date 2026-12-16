@@ -324,8 +324,8 @@ public sealed class NeaslatorAdminEndpointsTests : IDisposable
         status.Should().Be(StatusCodes.Status200OK);
         body.Should().Contain("\"purgedL1Keys\":1");
         body.Should().Contain("\"purgedDbEntries\":1");
-        await cache.Received(1).InvalidateAsync(20L, "de");
-        await cache.DidNotReceive().InvalidateAsync(10L, "en");
+        await cache.Received(1).InvalidateAsync("tr", 20L, "de");
+        await cache.DidNotReceive().InvalidateAsync("tr", 10L, "en");
         (await sqliteDb.TranslationMemory.CountAsync()).Should().Be(1);
     }
 

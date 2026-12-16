@@ -33,4 +33,12 @@ public sealed record TranslationStatusNotification(
     int TotalLanguages,
     int CompletedLanguages,
     int FailedLanguages,
-    string? ErrorSummary = null);
+    string? ErrorSummary = null,
+    string? LanguageCode = null,
+    bool? LanguageSucceeded = null,
+    string? LanguageErrorCode = null,
+    string? LanguageErrorMessage = null,
+    int? TranslatedUnits = null,
+    int? TotalUnits = null,
+    int? CachedUnits = null,
+    IReadOnlyList<string>? TargetLanguageCodes = null);

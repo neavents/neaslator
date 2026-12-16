@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Threading.RateLimiting;
 using Neaslator.Observability;
 using Polly.CircuitBreaker;
 using Polly.RateLimiting;
@@ -8,11 +9,13 @@ namespace Neaslator.Infrastructure.Providers;
 
 public sealed class TranslationRouter : ITranslationRouter
 {
+    private const int MaxTruncationBisectionDepth = 3;
+
     private static readonly Dictionary<string, (double InputPerMillion, double OutputPerMillion)> ProviderPricing = new()
     {
         ["deepseek"] = (0.14, 0.28),
         ["gemini"] = (0.10, 0.40),
-        ["openai"] = (2.50, 10.00),
+        ["openai"] = (0.15, 0.60),
         ["anthropic"] = (3.00, 15.00),
         ["google"] = (0.075, 0.30)
     };
@@ -20,24 +23,33 @@ public sealed class TranslationRouter : ITranslationRouter
     private readonly IReadOnlyList<ProviderRegistration> _providerChain;
     private readonly ILogger<TranslationRouter> _logger;
     private readonly ProviderHealthRegistry? _healthRegistry;
+    private readonly IProviderRateGate? _rateGate;
 
     public TranslationRouter(IReadOnlyList<ProviderRegistration> providerChain, ILogger<TranslationRouter> logger)
-        : this(providerChain, logger, healthRegistry: null)
+        : this(providerChain, logger, healthRegistry: null, rateGate: null)
     {
     }
 
     public TranslationRouter(
         IReadOnlyList<ProviderRegistration> providerChain,
         ILogger<TranslationRouter> logger,
-        ProviderHealthRegistry? healthRegistry)
+        ProviderHealthRegistry? healthRegistry,
+        IProviderRateGate? rateGate = null)
     {
         _providerChain = providerChain;
         _logger = logger;
         _healthRegistry = healthRegistry;
+        _rateGate = rateGate;
     }
 
-    public async Task<TranslationBatchResult> TranslateAsync(
+    public Task<TranslationBatchResult> TranslateAsync(
         TranslationBatchRequest request,
+        CancellationToken cancellationToken) =>
+        TranslateCoreAsync(request, depth: 0, cancellationToken);
+
+    private async Task<TranslationBatchResult> TranslateCoreAsync(
+        TranslationBatchRequest request,
+        int depth,
         CancellationToken cancellationToken)
     {
         using Activity? activity = NeaslatorActivitySources.Provider.StartActivity("TranslationRouter.Translate");
@@ -73,10 +85,25 @@ public sealed class TranslationRouter : ITranslationRouter
             {
                 Stopwatch sw = Stopwatch.StartNew();
 
-                TranslationBatchResult result = await registration.Pipeline
-                    .ExecuteAsync(async token =>
-                        await registration.Provider.TranslateBatchAsync(request, token),
-                        cancellationToken);
+                TranslationBatchResult result;
+                if (_rateGate is not null)
+                {
+                    using RateLimitLease lease = await _rateGate.AcquireAsync(registration.Provider.ProviderName, cancellationToken);
+                    if (!lease.IsAcquired)
+                        throw new RateLimiterRejectedException();
+
+                    result = await registration.Pipeline
+                        .ExecuteAsync(async token =>
+                            await registration.Provider.TranslateBatchAsync(request, token),
+                            cancellationToken);
+                }
+                else
+                {
+                    result = await registration.Pipeline
+                        .ExecuteAsync(async token =>
+                            await registration.Provider.TranslateBatchAsync(request, token),
+                            cancellationToken);
+                }
 
                 sw.Stop();
 
@@ -86,18 +113,20 @@ public sealed class TranslationRouter : ITranslationRouter
                 NeaslatorMetrics.ProviderLatencySeconds.Record(sw.Elapsed.TotalSeconds,
                     new KeyValuePair<string, object?>("provider", registration.Provider.ProviderName));
 
-                if (result.IsSuccess)
+                if (result.TokenUsage.InputTokens > 0 || result.TokenUsage.OutputTokens > 0)
                 {
-                    _healthRegistry?.RecordSuccess(registration.Provider.ProviderName);
-
                     NeaslatorMetrics.ProviderTokensUsed.Add(result.TokenUsage.InputTokens,
                         new("provider", registration.Provider.ProviderName), new("type", "input"));
                     NeaslatorMetrics.ProviderTokensUsed.Add(result.TokenUsage.OutputTokens,
                         new("provider", registration.Provider.ProviderName), new("type", "output"));
                     NeaslatorMetrics.ProviderTokensUsed.Add(result.TokenUsage.CachedTokens,
                         new("provider", registration.Provider.ProviderName), new("type", "cached"));
-
                     RecordCostEstimate(registration.Provider.ProviderName, result.TokenUsage);
+                }
+
+                if (result.IsSuccess)
+                {
+                    _healthRegistry?.RecordSuccess(registration.Provider.ProviderName);
 
                     activity?.SetTag("neaslator.provider_used", registration.Provider.ProviderName);
                     activity?.SetTag("neaslator.provider_tier", registration.Provider.Tier.ToString());
@@ -125,6 +154,14 @@ public sealed class TranslationRouter : ITranslationRouter
                     return result with { ProviderName = registration.Provider.ProviderName, ProviderTier = registration.Provider.Tier };
                 }
 
+                if (result.WasTruncated && request.Items.Count > 1 && depth < MaxTruncationBisectionDepth)
+                {
+                    _logger.LogWarning(
+                        "Provider {Provider} truncated a {Count}-item batch for {TargetLang}; bisecting (depth {Depth})",
+                        registration.Provider.ProviderName, request.Items.Count, request.TargetLanguageCode, depth + 1);
+                    return await BisectAndTranslateAsync(request, depth + 1, cancellationToken);
+                }
+
                 _healthRegistry?.RecordFailure(registration.Provider.ProviderName, result.ErrorMessage);
                 bypassedOrFailed.Add(registration.Provider.ProviderName);
 
@@ -132,12 +169,13 @@ public sealed class TranslationRouter : ITranslationRouter
                     tags: new ActivityTagsCollection([
                         new("provider", registration.Provider.ProviderName),
                         new("error", result.ErrorMessage ?? "unknown"),
+                        new("error_code", result.ErrorCode ?? "unknown"),
                         new("latency_ms", sw.Elapsed.TotalMilliseconds)
                     ])));
 
                 lastError = result.ErrorMessage;
-                _logger.LogWarning("Provider {Provider} returned failure: {Error}",
-                    registration.Provider.ProviderName, result.ErrorMessage);
+                _logger.LogWarning("Provider {Provider} returned failure ({ErrorCode}): {Error}",
+                    registration.Provider.ProviderName, result.ErrorCode ?? "unknown", result.ErrorMessage);
             }
             catch (BrokenCircuitException bce)
             {
@@ -176,6 +214,22 @@ public sealed class TranslationRouter : ITranslationRouter
                 _logger.LogWarning("Timeout rejected for {Provider}",
                     registration.Provider.ProviderName);
             }
+            catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                _healthRegistry?.RecordFailure(registration.Provider.ProviderName, "http_timeout");
+                bypassedOrFailed.Add(registration.Provider.ProviderName);
+                lastError = $"provider {registration.Provider.ProviderName} HTTP request timed out";
+                _logger.LogWarning("HTTP timeout for {Provider}; failing over",
+                    registration.Provider.ProviderName);
+            }
+            catch (IOException ioEx)
+            {
+                _healthRegistry?.RecordFailure(registration.Provider.ProviderName, ioEx.Message);
+                bypassedOrFailed.Add(registration.Provider.ProviderName);
+                lastError = $"provider {registration.Provider.ProviderName} I/O error: {ioEx.Message}";
+                _logger.LogWarning(ioEx, "I/O failure for {Provider}; failing over",
+                    registration.Provider.ProviderName);
+            }
         }
 
         activity?.SetStatus(ActivityStatusCode.Error, "All providers exhausted");
@@ -189,6 +243,36 @@ public sealed class TranslationRouter : ITranslationRouter
 
         throw new InvalidOperationException(
             $"All translation providers failed. Attempted: [{string.Join(", ", attempted)}] — {reason}");
+    }
+
+    private async Task<TranslationBatchResult> BisectAndTranslateAsync(
+        TranslationBatchRequest request,
+        int nextDepth,
+        CancellationToken cancellationToken)
+    {
+        int mid = request.Items.Count / 2;
+        TranslationBatchRequest leftReq = request with { Items = request.Items.Take(mid).ToList() };
+        TranslationBatchRequest rightReq = request with { Items = request.Items.Skip(mid).ToList() };
+
+        TranslationBatchResult left = await TranslateCoreAsync(leftReq, nextDepth, cancellationToken);
+        TranslationBatchResult right = await TranslateCoreAsync(rightReq, nextDepth, cancellationToken);
+
+        List<TranslatedUnit> combined = new(left.Translations.Count + right.Translations.Count);
+        combined.AddRange(left.Translations);
+        combined.AddRange(right.Translations);
+
+        return new TranslationBatchResult
+        {
+            IsSuccess = true,
+            Translations = combined,
+            TokenUsage = new TokenUsage(
+                left.TokenUsage.InputTokens + right.TokenUsage.InputTokens,
+                left.TokenUsage.OutputTokens + right.TokenUsage.OutputTokens,
+                left.TokenUsage.CachedTokens + right.TokenUsage.CachedTokens),
+            Latency = left.Latency + right.Latency,
+            ProviderName = left.ProviderName,
+            ProviderTier = left.ProviderTier > right.ProviderTier ? left.ProviderTier : right.ProviderTier
+        };
     }
 
     private static void RecordCostEstimate(string providerName, TokenUsage usage)

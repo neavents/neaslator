@@ -60,15 +60,15 @@ public sealed class TextNormalizerTests
     }
 
     [Fact]
-    public void ZeroWidthNonJoiner_Stripped()
+    public void ZeroWidthNonJoiner_Preserved()
     {
-        TextNormalizer.Normalize("Grilled‌Chicken".AsSpan()).Should().Be("GrilledChicken");
+        TextNormalizer.Normalize("Grilled\u200CChicken".AsSpan()).Should().Be("Grilled\u200CChicken");
     }
 
     [Fact]
-    public void ZeroWidthJoiner_Stripped()
+    public void ZeroWidthJoiner_Preserved()
     {
-        TextNormalizer.Normalize("Grilled‍Chicken".AsSpan()).Should().Be("GrilledChicken");
+        TextNormalizer.Normalize("Grilled\u200DChicken".AsSpan()).Should().Be("Grilled\u200DChicken");
     }
 
     [Fact]
@@ -84,15 +84,15 @@ public sealed class TextNormalizerTests
     }
 
     [Fact]
-    public void LeftToRightMark_Stripped()
+    public void LeftToRightMark_Preserved()
     {
-        TextNormalizer.Normalize("Grilled‎Chicken".AsSpan()).Should().Be("GrilledChicken");
+        TextNormalizer.Normalize("Grilled\u200EChicken".AsSpan()).Should().Be("Grilled\u200EChicken");
     }
 
     [Fact]
-    public void RightToLeftMark_Stripped()
+    public void RightToLeftMark_Preserved()
     {
-        TextNormalizer.Normalize("Grilled‏Chicken".AsSpan()).Should().Be("GrilledChicken");
+        TextNormalizer.Normalize("Grilled\u200FChicken".AsSpan()).Should().Be("Grilled\u200FChicken");
     }
 
     [Fact]
@@ -149,7 +149,7 @@ public sealed class TextNormalizerTests
     [Fact]
     public void MixedInvisibleChars_AllStripped()
     {
-        string input = "​‌‍﻿‎‏Hello⁠؜World⁪⁯";
+        string input = "\u200B\uFEFFHello\u2060\u00AD\u034FWorld\u206A\u206F";
         TextNormalizer.Normalize(input.AsSpan()).Should().Be("HelloWorld");
     }
 
@@ -174,7 +174,7 @@ public sealed class TextNormalizerTests
     [Fact]
     public void OnlyInvisibleChars_ReturnsEmpty()
     {
-        TextNormalizer.Normalize("​‌‍﻿".AsSpan()).Should().BeEmpty();
+        TextNormalizer.Normalize("\u200B\uFEFF\u00AD\u2060".AsSpan()).Should().BeEmpty();
     }
 
     [Fact]
@@ -236,9 +236,9 @@ public sealed class TextNormalizerTests
     }
 
     [Fact]
-    public void ArabicLetterMark_Stripped()
+    public void ArabicLetterMark_Preserved()
     {
-        TextNormalizer.Normalize("Grilled؜Chicken".AsSpan()).Should().Be("GrilledChicken");
+        TextNormalizer.Normalize("Grilled\u061CChicken".AsSpan()).Should().Be("Grilled\u061CChicken");
     }
 
     [Fact]

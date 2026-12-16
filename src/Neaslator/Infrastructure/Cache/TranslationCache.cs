@@ -10,7 +10,7 @@ using StackExchange.Redis;
 
 namespace Neaslator.Infrastructure.Cache;
 
-public sealed class TranslationCache : ITranslationCache
+public sealed class TranslationCache : ITranslationCache, IBatchTranslationCache
 {
     /// <summary>
     /// How long an L1 entry lives in Garnet.
@@ -64,7 +64,10 @@ public sealed class TranslationCache : ITranslationCache
         activity?.SetTag("neaslator.cache.source_language", sourceLanguageCode);
         activity?.SetTag("neaslator.cache.target_count", targetLanguageCodes.Count);
 
-        List<CacheLookupResult> results = new(targetLanguageCodes.Count);
+        string normalizedSourceLang = TranslationCacheKeys.NormalizeLanguage(sourceLanguageCode);
+        string[] normalizedTargets = targetLanguageCodes.Select(TranslationCacheKeys.NormalizeLanguage).ToArray();
+
+        List<CacheLookupResult> results = new(normalizedTargets.Length);
         List<string> l1Misses = [];
         int l1HitCount = 0;
         int l2HitCount = 0;
@@ -72,13 +75,13 @@ public sealed class TranslationCache : ITranslationCache
 
         IDatabase db = _garnet.GetDatabase();
 
-        RedisKey[] keys = new RedisKey[targetLanguageCodes.Count];
-        for (int i = 0; i < targetLanguageCodes.Count; i++)
-            keys[i] = $"neaslator:t:{sourceHash}:{targetLanguageCodes[i]}";
+        RedisKey[] keys = new RedisKey[normalizedTargets.Length];
+        for (int i = 0; i < normalizedTargets.Length; i++)
+            keys[i] = TranslationCacheKeys.Entry(normalizedSourceLang, sourceHash, normalizedTargets[i]);
 
         RedisValue[] values = await db.StringGetAsync(keys);
 
-        for (int i = 0; i < targetLanguageCodes.Count; i++)
+        for (int i = 0; i < normalizedTargets.Length; i++)
         {
             if (values[i].HasValue)
             {
@@ -89,11 +92,9 @@ public sealed class TranslationCache : ITranslationCache
                 }
                 catch (JsonException)
                 {
-                    // A poisoned/corrupt L1 value must not break the lookup — L2 (Postgres) is
-                    // authoritative, so degrade to an L1 miss and fall through.
                     activity?.AddEvent(new ActivityEvent("l1_corrupt_value_skipped",
                         tags: new ActivityTagsCollection([
-                            new("target_language", targetLanguageCodes[i]),
+                            new("target_language", normalizedTargets[i]),
                             new("source_hash", sourceHash)
                         ])));
                 }
@@ -101,7 +102,7 @@ public sealed class TranslationCache : ITranslationCache
                 if (cached is not null &&
                     cached.NormalizedSourceText.Equals(normalizedSourceText, StringComparison.Ordinal))
                 {
-                    results.Add(new CacheLookupResult(targetLanguageCodes[i], cached, CacheSource.L1Garnet));
+                    results.Add(new CacheLookupResult(normalizedTargets[i], cached, CacheSource.L1Garnet));
                     l1HitCount++;
                     continue;
                 }
@@ -111,15 +112,15 @@ public sealed class TranslationCache : ITranslationCache
                     collisionCount++;
                     NeaslatorMetrics.CacheCollisions.Add(1,
                         new("level", "l1"),
-                        new("target_language", targetLanguageCodes[i]));
+                        new("target_language", normalizedTargets[i]));
                     activity?.AddEvent(new ActivityEvent("hash_collision_l1",
                         tags: new ActivityTagsCollection([
-                            new("target_language", targetLanguageCodes[i]),
+                            new("target_language", normalizedTargets[i]),
                             new("source_hash", sourceHash)
                         ])));
                 }
             }
-            l1Misses.Add(targetLanguageCodes[i]);
+            l1Misses.Add(normalizedTargets[i]);
         }
 
         if (l1Misses.Count == 0)
@@ -133,7 +134,7 @@ public sealed class TranslationCache : ITranslationCache
 
         List<TranslationMemoryEntry> l2Hits = await _db.TranslationMemory
             .Where(e => e.SourceHash == sourceHash
-                     && e.SourceLanguageCode == sourceLanguageCode
+                     && e.SourceLanguageCode == normalizedSourceLang
                      && l1Misses.Contains(e.TargetLanguageCode))
             .AsNoTracking()
             .ToListAsync(cancellationToken);
@@ -167,7 +168,7 @@ public sealed class TranslationCache : ITranslationCache
             l2HitCount++;
 
             backfill.Add(new(
-                $"neaslator:t:{sourceHash}:{entry.TargetLanguageCode}",
+                TranslationCacheKeys.Entry(normalizedSourceLang, sourceHash, entry.TargetLanguageCode),
                 JsonSerializer.Serialize(cached)));
         }
 
@@ -225,14 +226,18 @@ public sealed class TranslationCache : ITranslationCache
         activity?.SetTag("neaslator.cache.provider", providerName);
         activity?.SetTag("neaslator.cache.provider_tier", providerTier.ToString());
 
+        string normalizedSourceLang = TranslationCacheKeys.NormalizeLanguage(sourceLanguageCode);
+        string normalizedTargetLang = TranslationCacheKeys.NormalizeLanguage(targetLanguageCode);
+        string sanitizedTranslation = translatedText.Replace("\0", string.Empty);
+
         DateTimeOffset now = _timeProvider.GetUtcNow();
         TranslationMemoryEntry entry = new()
         {
             SourceHash = sourceHash,
             NormalizedSourceText = normalizedSourceText,
-            SourceLanguageCode = sourceLanguageCode,
-            TargetLanguageCode = targetLanguageCode,
-            TranslatedText = translatedText,
+            SourceLanguageCode = normalizedSourceLang,
+            TargetLanguageCode = normalizedTargetLang,
+            TranslatedText = sanitizedTranslation,
             ProviderTier = providerTier,
             ProviderName = providerName,
             ConfidenceScore = confidenceScore,
@@ -253,11 +258,11 @@ public sealed class TranslationCache : ITranslationCache
 
             int updatedRows = await _db.TranslationMemory
                 .Where(e => e.SourceHash == sourceHash
-                         && e.SourceLanguageCode == sourceLanguageCode
-                         && e.TargetLanguageCode == targetLanguageCode
+                         && e.SourceLanguageCode == normalizedSourceLang
+                         && e.TargetLanguageCode == normalizedTargetLang
                          && e.ProviderTier >= providerTier)
                 .ExecuteUpdateAsync(s => s
-                    .SetProperty(e => e.TranslatedText, translatedText)
+                    .SetProperty(e => e.TranslatedText, sanitizedTranslation)
                     .SetProperty(e => e.ProviderTier, providerTier)
                     .SetProperty(e => e.ProviderName, providerName)
                     .SetProperty(e => e.ConfidenceScore, confidenceScore)
@@ -271,24 +276,139 @@ public sealed class TranslationCache : ITranslationCache
                 return;
         }
 
-        CachedTranslation cached = new(translatedText, providerTier, confidenceScore, normalizedSourceText);
+        CachedTranslation cached = new(sanitizedTranslation, providerTier, confidenceScore, normalizedSourceText);
         IDatabase db = _garnet.GetDatabase();
         await db.StringSetAsync(
-            $"neaslator:t:{sourceHash}:{targetLanguageCode}",
+            TranslationCacheKeys.Entry(normalizedSourceLang, sourceHash, normalizedTargetLang),
             JsonSerializer.Serialize(cached),
             L1Ttl);
 
         activity?.AddEvent(new ActivityEvent("l1_cache_populated"));
     }
 
-    public async Task InvalidateAsync(long sourceHash, string targetLanguageCode)
+    public async Task<IReadOnlyDictionary<(long SourceHash, string TargetLanguageCode), CacheLookupResult>> LookupBatchAsync(
+        IReadOnlyList<BatchCacheLookupKey> items,
+        string sourceLanguageCode,
+        IReadOnlyList<string> targetLanguageCodes,
+        CancellationToken cancellationToken)
+    {
+        Dictionary<(long, string), CacheLookupResult> map = new();
+        if (items.Count == 0 || targetLanguageCodes.Count == 0)
+            return map;
+
+        string normalizedSourceLang = TranslationCacheKeys.NormalizeLanguage(sourceLanguageCode);
+        string[] normalizedTargets = targetLanguageCodes.Select(TranslationCacheKeys.NormalizeLanguage).Distinct(StringComparer.Ordinal).ToArray();
+        List<BatchCacheLookupKey> uniqueItems = items.DistinctBy(i => i.SourceHash).ToList();
+        Dictionary<long, string> textByHash = uniqueItems.ToDictionary(i => i.SourceHash, i => i.NormalizedSourceText);
+
+        List<(long Hash, string Target)> pairs = new(uniqueItems.Count * normalizedTargets.Length);
+        RedisKey[] keys = new RedisKey[uniqueItems.Count * normalizedTargets.Length];
+        int idx = 0;
+        foreach (BatchCacheLookupKey item in uniqueItems)
+        {
+            foreach (string target in normalizedTargets)
+            {
+                pairs.Add((item.SourceHash, target));
+                keys[idx++] = TranslationCacheKeys.Entry(normalizedSourceLang, item.SourceHash, target);
+            }
+        }
+
+        IDatabase db = _garnet.GetDatabase();
+        RedisValue[] values = await db.StringGetAsync(keys);
+
+        HashSet<long> missedHashes = [];
+        HashSet<(long, string)> missedPairs = [];
+
+        for (int i = 0; i < pairs.Count; i++)
+        {
+            (long hash, string target) = pairs[i];
+            if (values[i].HasValue)
+            {
+                try
+                {
+                    CachedTranslation? cached = JsonSerializer.Deserialize<CachedTranslation>((string)values[i]!);
+                    if (cached is not null && cached.NormalizedSourceText.Equals(textByHash[hash], StringComparison.Ordinal))
+                    {
+                        map[(hash, target)] = new CacheLookupResult(target, cached, CacheSource.L1Garnet);
+                        continue;
+                    }
+                }
+                catch (JsonException) { }
+            }
+
+            missedHashes.Add(hash);
+            missedPairs.Add((hash, target));
+        }
+
+        if (missedHashes.Count > 0)
+        {
+            long[] hashArray = [.. missedHashes];
+            List<TranslationMemoryEntry> l2Hits = await _db.TranslationMemory
+                .Where(e => hashArray.Contains(e.SourceHash)
+                         && e.SourceLanguageCode == normalizedSourceLang
+                         && normalizedTargets.Contains(e.TargetLanguageCode))
+                .AsNoTracking()
+                .ToListAsync(cancellationToken);
+
+            List<KeyValuePair<RedisKey, RedisValue>> backfill = [];
+            List<long> hitIds = [];
+
+            foreach (TranslationMemoryEntry entry in l2Hits)
+            {
+                if (!missedPairs.Contains((entry.SourceHash, entry.TargetLanguageCode)))
+                    continue;
+                if (!textByHash.TryGetValue(entry.SourceHash, out string? expectedText)
+                    || !entry.NormalizedSourceText.Equals(expectedText, StringComparison.Ordinal))
+                    continue;
+
+                CachedTranslation cached = new(entry.TranslatedText, entry.ProviderTier, entry.ConfidenceScore, entry.NormalizedSourceText);
+                map[(entry.SourceHash, entry.TargetLanguageCode)] = new CacheLookupResult(entry.TargetLanguageCode, cached, CacheSource.L2PostgreSql);
+                missedPairs.Remove((entry.SourceHash, entry.TargetLanguageCode));
+                hitIds.Add(entry.Id);
+                backfill.Add(new(
+                    TranslationCacheKeys.Entry(normalizedSourceLang, entry.SourceHash, entry.TargetLanguageCode),
+                    JsonSerializer.Serialize(cached)));
+            }
+
+            if (backfill.Count > 0)
+            {
+                IBatch batch = db.CreateBatch();
+                List<Task> writes = new(backfill.Count);
+                foreach (KeyValuePair<RedisKey, RedisValue> kv in backfill)
+                    writes.Add(batch.StringSetAsync(kv.Key, kv.Value, L1Ttl));
+                batch.Execute();
+                await Task.WhenAll(writes);
+            }
+
+            if (hitIds.Count > 0)
+            {
+                await _db.TranslationMemory
+                    .Where(e => hitIds.Contains(e.Id))
+                    .ExecuteUpdateAsync(s => s.SetProperty(e => e.HitCount, e => e.HitCount + 1), cancellationToken);
+            }
+        }
+
+        foreach ((long hash, string target) in missedPairs)
+            map[(hash, target)] = new CacheLookupResult(target, null, CacheSource.Miss);
+
+        return map;
+    }
+
+    public Task InvalidateAsync(long sourceHash, string targetLanguageCode) =>
+        InvalidateAsync(string.Empty, sourceHash, targetLanguageCode);
+
+    public async Task InvalidateAsync(string sourceLanguageCode, long sourceHash, string targetLanguageCode)
     {
         using Activity? activity = NeaslatorActivitySources.Cache.StartActivity("TranslationCache.Invalidate");
         activity?.SetTag("neaslator.cache.source_hash", sourceHash);
+        activity?.SetTag("neaslator.cache.source_language", sourceLanguageCode);
         activity?.SetTag("neaslator.cache.target_language", targetLanguageCode);
 
         IDatabase db = _garnet.GetDatabase();
-        bool deleted = await db.KeyDeleteAsync($"neaslator:t:{sourceHash}:{targetLanguageCode}");
+        string normalizedTarget = TranslationCacheKeys.NormalizeLanguage(targetLanguageCode);
+        bool deleted = string.IsNullOrWhiteSpace(sourceLanguageCode)
+            ? await db.KeyDeleteAsync($"neaslator:t:{sourceHash}:{normalizedTarget}")
+            : await db.KeyDeleteAsync(TranslationCacheKeys.Entry(sourceLanguageCode, sourceHash, normalizedTarget));
         activity?.SetTag("neaslator.cache.key_existed", deleted);
     }
 }

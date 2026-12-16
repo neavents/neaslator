@@ -104,7 +104,25 @@ builder.Services.AddHttpClient<OpenAiProvider>((sp, client) =>
     client.BaseAddress = new Uri(baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/");
 });
 
+builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(150));
+builder.Services.Configure<MassTransitHostOptions>(o => o.StopTimeout = TimeSpan.FromSeconds(140));
+
 builder.Services.AddTransient<ITranslationProvider>(sp => sp.GetRequiredService<DeepSeekProvider>());
+builder.Services.AddTransient<ITranslationProvider>(sp => sp.GetRequiredService<GeminiProvider>());
+builder.Services.AddTransient<ITranslationProvider>(sp => sp.GetRequiredService<OpenAiProvider>());
+
+builder.Services.AddSingleton<IProviderRateGate>(sp =>
+{
+    DeepSeekOptions ds = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<DeepSeekOptions>>().Value;
+    GeminiOptions gm = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<GeminiOptions>>().Value;
+    OpenAiOptions oa = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<OpenAiOptions>>().Value;
+    return new ProviderRateGate(new Dictionary<string, ProviderRateLimitConfig>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["deepseek"] = new(ds.MaxConcurrentRequests, ds.RequestsPerMinute),
+        ["gemini"] = new(gm.MaxConcurrentRequests, gm.RequestsPerMinute),
+        ["openai"] = new(oa.MaxConcurrentRequests, oa.RequestsPerMinute)
+    });
+});
 
 builder.Services.AddSingleton<ProviderHealthRegistry>(sp =>
 {
@@ -148,7 +166,7 @@ builder.Services.AddScoped<IReadOnlyList<ProviderRegistration>>(sp =>
             Provider = sp.GetRequiredService<DeepSeekProvider>(),
             Pipeline = sp.GetRequiredKeyedService<ResiliencePipeline<TranslationBatchResult>>("deepseek-pipeline"),
             CircuitStateProvider = sp.GetRequiredKeyedService<CircuitBreakerStateProvider>("deepseek-cb"),
-            IsAvailable = true
+            IsAvailable = ds.IsConfigured
         },
         new ProviderRegistration
         {
@@ -170,7 +188,8 @@ builder.Services.AddScoped<IReadOnlyList<ProviderRegistration>>(sp =>
 builder.Services.AddScoped<TranslationRouter>(sp => new TranslationRouter(
     sp.GetRequiredService<IReadOnlyList<ProviderRegistration>>(),
     sp.GetRequiredService<ILogger<TranslationRouter>>(),
-    sp.GetRequiredService<ProviderHealthRegistry>()));
+    sp.GetRequiredService<ProviderHealthRegistry>(),
+    sp.GetRequiredService<IProviderRateGate>()));
 builder.Services.AddScoped<ITranslationRouter>(sp => sp.GetRequiredService<TranslationRouter>());
 
 builder.Services.AddScoped<TranslationPipeline>();
@@ -181,8 +200,9 @@ builder.Services.AddMassTransit(cfg =>
 {
     cfg.AddConsumer<MenuPublishedConsumer>();
     cfg.AddConsumer<MenuTranslationRequestedConsumer>();
-    cfg.AddConsumer<StartTranslationConsumer>();
+    cfg.AddConsumer<StartTranslationConsumer>(c => c.UseConcurrentMessageLimit(4));
     cfg.AddConsumer<Neaslator.Infrastructure.LanguagePolicy.TranslationLanguageSettingsChangedConsumer>();
+    cfg.AddConsumer<Neaslator.Infrastructure.LanguagePolicy.TranslationEntitlementsRebuiltConsumer>();
 
     // Transactional outbox and inbox. This service had NEITHER.
     //
@@ -415,6 +435,7 @@ RouteGroupBuilder api = app.MapGroup("/");
 ListLanguagesEndpoint.Map(api);
 TranslationStatusEndpoint.Map(api);
 OnDemandTranslationEndpoint.Map(api);
+Neaslator.Features.BatchTranslation.BatchTranslationEndpoint.Map(api);
 RetryEndpoint.Map(api);
 ProviderHealthEndpoint.Map(api);
 MemoryStatsEndpoint.Map(api);

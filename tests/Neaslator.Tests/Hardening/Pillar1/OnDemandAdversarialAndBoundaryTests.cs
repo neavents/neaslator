@@ -222,11 +222,9 @@ public sealed class OnDemandAdversarialAndBoundaryTests
     public static IEnumerable<object?[]> InvisibleStrings()
     {
         yield return ["\u200B"];
-        yield return ["\u200C\u200D"];
         yield return ["\uFEFF"];
-        yield return ["\u200E\u200F"];
         yield return ["\u2028\u2029"];
-        yield return ["\u00AD\u034F\u061C"];
+        yield return ["\u00AD\u034F"];
         yield return ["\u2060\u2061\u2062\u2063\u2064"];
         yield return ["\u206A\u206B\u206C\u206D\u206E\u206F"];
         yield return ["  \t\r\n \u200B \uFEFF  "];
@@ -372,7 +370,7 @@ public sealed class OnDemandAdversarialAndBoundaryTests
     }
 
     [Fact]
-    public async Task ProviderNullByteInTranslation_StrippedBeforeCacheStore_AndEmptyAfterStripReturns400()
+    public async Task ProviderNullByteInTranslation_StrippedBeforeCacheStore_AndEmptyAfterStripReturns502()
     {
         (ITranslationCache cache, ITranslationRouter router, DistributedTranslationLock tLock) = CreateDeps("Izgara\0\0 Kofte");
         (int okStatus, string okBody, _) = await Execute(await OnDemandTranslationEndpoint.HandleAsync(
@@ -389,6 +387,6 @@ public sealed class OnDemandAdversarialAndBoundaryTests
         (int badStatus, _, _) = await Execute(await OnDemandTranslationEndpoint.HandleAsync(
             new OnDemandTranslationRequest("Grilled Meatballs", "en", "tr"),
             cache2, router2, tLock2, CancellationToken.None));
-        badStatus.Should().Be(400);
+        badStatus.Should().Be(StatusCodes.Status502BadGateway);
     }
 }

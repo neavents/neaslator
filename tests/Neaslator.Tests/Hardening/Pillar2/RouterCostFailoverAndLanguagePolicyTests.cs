@@ -39,7 +39,7 @@ public sealed class RouterCostFailoverAndLanguagePolicyTests
     [InlineData("deepseek", 1_000_000, 1_000_000, 0, 42.0)]
     [InlineData("DEEPSEEK", 1_000_000, 1_000_000, 500_000, 35.0)]
     [InlineData("gemini", 1_000_000, 1_000_000, 0, 50.0)]
-    [InlineData("openai", 1_000_000, 1_000_000, 0, 1250.0)]
+    [InlineData("openai", 1_000_000, 1_000_000, 0, 75.0)]
     [InlineData("anthropic", 1_000_000, 1_000_000, 0, 1800.0)]
     [InlineData("google", 1_000_000, 1_000_000, 0, 37.5)]
     public async Task TranslationRouter_CostCalculation_MatchesPricingTableAcrossAllProviders(

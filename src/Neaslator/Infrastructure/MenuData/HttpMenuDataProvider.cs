@@ -70,6 +70,7 @@ public sealed class HttpMenuDataProvider : IMenuDataProvider
             {
                 Id = s.Id,
                 Name = s.Name,
+                Description = s.Description,
                 DoNotTranslateName = s.DoNotTranslateName,
                 DoNotTranslateDescription = s.DoNotTranslateDescription,
                 Items = (s.Items ?? []).Select(i => new ItemSnapshot
@@ -86,7 +87,16 @@ public sealed class HttpMenuDataProvider : IMenuDataProvider
                         Description = si.Description,
                         DoNotTranslateName = si.DoNotTranslateName,
                         DoNotTranslateDescription = si.DoNotTranslateDescription
-                    }).ToList()
+                    }).ToList(),
+                    Portions = (i.PortionOptions ?? [])
+                        .Select(p => (Option: p, Label: p.ExtractTranslatableLabel()))
+                        .Where(x => !string.IsNullOrWhiteSpace(x.Label))
+                        .Select(x => new PortionOptionSnapshot
+                        {
+                            Id = x.Option.Id,
+                            Label = x.Label!,
+                            HumanNames = HumanNames(x.Option.NameTranslations, x.Option.HumanEditedAt?.Keys.ToList()),
+                        }).ToList()
                 }).ToList()
             }).ToList(),
             ModifierGroups = (menuData.ModifierGroups ?? [])

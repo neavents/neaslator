@@ -94,30 +94,6 @@ public static class OnDemandTranslationEndpoint
             return PayloadTooLarge("One or more translation fields exceed the maximum allowed length.");
         }
 
-        if (rateLimiter is not null)
-        {
-            RateLimitDecision decision = rateLimiter.TryAcquire(caller, httpContext?.Request);
-            if (!decision.Allowed)
-            {
-                activity?.SetStatus(ActivityStatusCode.Error, "Tenant rate limit exceeded");
-                activity?.AddEvent(new ActivityEvent("rate_limit_exceeded",
-                    tags: new ActivityTagsCollection([
-                        new("tenant_id", caller.TenantId?.ToString() ?? "none"),
-                        new("retry_after_seconds", decision.RetryAfterSeconds)
-                    ])));
-                NeaslatorMetrics.OnDemandRateLimitedTotal.Add(1,
-                    new KeyValuePair<string, object?>("has_tenant", caller.TenantId is not null));
-                if (httpContext is not null)
-                    httpContext.Response.Headers.RetryAfter = decision.RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
-
-                return Results.Problem(
-                    type: "https://tools.ietf.org/html/rfc6585#section-4",
-                    title: "RATE_LIMIT_EXCEEDED",
-                    statusCode: StatusCodes.Status429TooManyRequests,
-                    detail: $"On-demand translation rate limit exceeded for this tenant. Retry after {decision.RetryAfterSeconds}s.");
-            }
-        }
-
         if (string.IsNullOrWhiteSpace(request.Text)
             || InputGuard.ContainsDisallowedControlChars(request.Text, allowTabAndNewline: true))
         {
@@ -139,6 +115,18 @@ public static class OnDemandTranslationEndpoint
             return Results.BadRequest(new { error = "TargetLanguageCode is required" });
         }
 
+        if (request.VenueType is not null && InputGuard.ContainsDisallowedControlChars(request.VenueType))
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, "VenueType contains invalid control characters");
+            return Results.BadRequest(new { error = "VenueType contains invalid control characters" });
+        }
+
+        if (request.CuisineType is not null && InputGuard.ContainsDisallowedControlChars(request.CuisineType))
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, "CuisineType contains invalid control characters");
+            return Results.BadRequest(new { error = "CuisineType contains invalid control characters" });
+        }
+
         string normalized = TextNormalizer.Normalize(request.Text);
         if (normalized.Length == 0)
         {
@@ -146,16 +134,23 @@ public static class OnDemandTranslationEndpoint
             return Results.BadRequest(new { error = "Text is required" });
         }
 
+        string normalizedSourceLang = TranslationCacheKeys.NormalizeLanguage(request.SourceLanguageCode);
+        string normalizedTargetLang = TranslationCacheKeys.NormalizeLanguage(request.TargetLanguageCode);
+
+        if (string.Equals(normalizedSourceLang, normalizedTargetLang, StringComparison.Ordinal))
+            return Results.Ok(new OnDemandTranslationResponse(normalized, "Identity", 0));
+
         long hash = TranslationHasher.ComputeHash(normalized);
 
         activity?.SetTag("neaslator.on_demand.source_hash", hash);
         activity?.SetTag("neaslator.on_demand.normalized_length", normalized.Length);
 
+        // Cache lookup runs BEFORE rate limiting so cache hits consume zero tenant/service quota.
         var lookups = await cache.LookupAsync(
             hash,
             normalized,
-            request.SourceLanguageCode,
-            [request.TargetLanguageCode],
+            normalizedSourceLang,
+            [normalizedTargetLang],
             ct);
 
         CacheLookupResult lookup = lookups[0];
@@ -182,11 +177,35 @@ public static class OnDemandTranslationEndpoint
                 0));
         }
 
+        if (rateLimiter is not null)
+        {
+            RateLimitDecision decision = rateLimiter.TryAcquire(caller, httpContext?.Request);
+            if (!decision.Allowed)
+            {
+                activity?.SetStatus(ActivityStatusCode.Error, "Tenant rate limit exceeded");
+                activity?.AddEvent(new ActivityEvent("rate_limit_exceeded",
+                    tags: new ActivityTagsCollection([
+                        new("tenant_id", caller.TenantId?.ToString() ?? "none"),
+                        new("retry_after_seconds", decision.RetryAfterSeconds)
+                    ])));
+                NeaslatorMetrics.OnDemandRateLimitedTotal.Add(1,
+                    new KeyValuePair<string, object?>("has_tenant", caller.TenantId is not null));
+                if (httpContext is not null)
+                    httpContext.Response.Headers.RetryAfter = decision.RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+                return Results.Problem(
+                    type: "https://tools.ietf.org/html/rfc6585#section-4",
+                    title: "RATE_LIMIT_EXCEEDED",
+                    statusCode: StatusCodes.Status429TooManyRequests,
+                    detail: $"On-demand translation rate limit exceeded for this tenant. Retry after {decision.RetryAfterSeconds}s.");
+            }
+        }
+
         activity?.SetTag("neaslator.on_demand.cache_hit", false);
         activity?.AddEvent(new ActivityEvent("cache_miss"));
 
         LockResult translationLease = await translationLock
-            .TryAcquireAsync(hash, request.TargetLanguageCode, ct);
+            .TryAcquireAsync(normalizedSourceLang, hash, normalizedTargetLang, ct);
 
         if (translationLease.Outcome == LockOutcome.ResolvedByPeer
             && TryReadPeerTranslation(translationLease.CachedValue) is { } peerText)
@@ -206,8 +225,8 @@ public static class OnDemandTranslationEndpoint
         {
             TranslationBatchRequest batchRequest = new()
             {
-                SourceLanguageCode = request.SourceLanguageCode,
-                TargetLanguageCode = request.TargetLanguageCode,
+                SourceLanguageCode = normalizedSourceLang,
+                TargetLanguageCode = normalizedTargetLang,
                 VenueType = request.VenueType ?? "General",
                 CuisineType = request.CuisineType ?? "General",
                 SectionName = "On-Demand",
@@ -236,7 +255,10 @@ public static class OnDemandTranslationEndpoint
                     ])));
                 activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
                 NeaslatorMetrics.OnDemandRequestsTotal.Add(1, new KeyValuePair<string, object?>("source", "error"));
-                return Results.BadRequest(new { error = ex.Message });
+                return Results.Problem(
+                    title: "TRANSLATION_PROVIDER_UNAVAILABLE",
+                    statusCode: StatusCodes.Status503ServiceUnavailable,
+                    detail: ex.Message);
             }
 
             if (!result.IsSuccess || result.Translations.Count == 0)
@@ -244,7 +266,10 @@ public static class OnDemandTranslationEndpoint
                 string failureReason = result.ErrorMessage ?? "Translation provider returned no translations";
                 activity?.SetStatus(ActivityStatusCode.Error, failureReason);
                 NeaslatorMetrics.OnDemandRequestsTotal.Add(1, new KeyValuePair<string, object?>("source", "error"));
-                return Results.BadRequest(new { error = failureReason });
+                return Results.Problem(
+                    title: result.ErrorCode ?? "TRANSLATION_PROVIDER_FAILED",
+                    statusCode: StatusCodes.Status503ServiceUnavailable,
+                    detail: failureReason);
             }
 
             TranslatedUnit translated = result.Translations[0];
@@ -253,13 +278,16 @@ public static class OnDemandTranslationEndpoint
             {
                 activity?.SetStatus(ActivityStatusCode.Error, "Translation provider returned empty translation");
                 NeaslatorMetrics.OnDemandRequestsTotal.Add(1, new KeyValuePair<string, object?>("source", "error"));
-                return Results.BadRequest(new { error = "Translation provider returned empty translation" });
+                return Results.Problem(
+                    title: "TRANSLATION_EMPTY_RESULT",
+                    statusCode: StatusCodes.Status502BadGateway,
+                    detail: "Translation provider returned empty translation");
             }
 
             await cache.StoreAsync(
                 hash, normalized,
-                request.SourceLanguageCode,
-                request.TargetLanguageCode,
+                normalizedSourceLang,
+                normalizedTargetLang,
                 translatedName,
                 result.ProviderTier,
                 result.ProviderName,

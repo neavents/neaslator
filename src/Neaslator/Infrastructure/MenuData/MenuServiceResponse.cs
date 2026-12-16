@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Neaslator.Infrastructure.MenuData;
@@ -81,6 +83,9 @@ internal sealed record MenuSectionResponse
     [JsonPropertyName("name")]
     public string Name { get; init; } = "";
 
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+
     [JsonPropertyName("doNotTranslateName")]
     public bool DoNotTranslateName { get; init; }
 
@@ -110,6 +115,73 @@ internal sealed record MenuItemResponse
 
     [JsonPropertyName("subItems")]
     public IReadOnlyList<MenuSubItemResponse> SubItems { get; init; } = [];
+
+    [JsonPropertyName("portionOptions")]
+    public IReadOnlyList<PortionOptionResponse>? PortionOptions { get; init; }
+}
+
+internal sealed record PortionOptionResponse
+{
+    [JsonPropertyName("id")]
+    public Ulid Id { get; init; }
+
+    [JsonPropertyName("portion")]
+    public JsonElement? Portion { get; init; }
+
+    [JsonPropertyName("nameTranslations")]
+    public IReadOnlyDictionary<string, string>? NameTranslations { get; init; }
+
+    [JsonPropertyName("humanEditedAt")]
+    public IReadOnlyDictionary<string, DateTimeOffset>? HumanEditedAt { get; init; }
+
+    public string? ExtractTranslatableLabel()
+    {
+        if (Portion is not { ValueKind: JsonValueKind.Object } obj)
+            return null;
+
+        string? type = ReadString(obj, "$type");
+        return type switch
+        {
+            "NamedPortion" => ReadString(obj, "portionName"),
+            "QuantityPortion" => FormatQuantity(obj),
+            "VolumePortion" => FormatNamedMeasure(obj, "milliliters", "ml"),
+            "WeightPortion" => FormatNamedMeasure(obj, "grams", "g"),
+            "MeasuredPortion" => ReadString(obj, "name"),
+            _ => ReadString(obj, "portionName") ?? ReadString(obj, "name")
+        };
+    }
+
+    private static string? FormatQuantity(JsonElement obj)
+    {
+        string? unitName = ReadString(obj, "unitName");
+        if (string.IsNullOrWhiteSpace(unitName)) return null;
+        if (obj.TryGetProperty("count", out JsonElement countEl) && countEl.TryGetInt32(out int count))
+            return string.Create(CultureInfo.InvariantCulture, $"{count} {unitName.Trim()}");
+        return unitName.Trim();
+    }
+
+    private static string? FormatNamedMeasure(JsonElement obj, string numberProp, string suffix)
+    {
+        string? name = ReadString(obj, "name");
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        if (obj.TryGetProperty(numberProp, out JsonElement numEl) && numEl.TryGetDecimal(out decimal amount))
+            return string.Create(CultureInfo.InvariantCulture, $"{name.Trim()} ({amount:0.##}{suffix})");
+        return name.Trim();
+    }
+
+    private static string? ReadString(JsonElement obj, string propName)
+    {
+        foreach (JsonProperty prop in obj.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, propName, StringComparison.OrdinalIgnoreCase)
+                && prop.Value.ValueKind == JsonValueKind.String)
+            {
+                string? val = prop.Value.GetString();
+                return string.IsNullOrWhiteSpace(val) ? null : val.Trim();
+            }
+        }
+        return null;
+    }
 }
 
 internal sealed record MenuSubItemResponse

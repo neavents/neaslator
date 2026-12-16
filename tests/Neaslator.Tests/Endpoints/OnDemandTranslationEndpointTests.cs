@@ -153,7 +153,7 @@ public sealed class OnDemandTranslationEndpointTests
     }
 
     [Fact]
-    public async Task CacheMiss_ProviderFailure_Returns400()
+    public async Task CacheMiss_ProviderFailure_Returns503()
     {
         CacheMiss();
         _router.TranslateAsync(Arg.Any<TranslationBatchRequest>(), Arg.Any<CancellationToken>())
@@ -168,12 +168,12 @@ public sealed class OnDemandTranslationEndpointTests
         IResult result = await OnDemandTranslationEndpoint.HandleAsync(Request(), _cache, _router, _translationLock, CancellationToken.None);
         (int status, string body) = await Execute(result);
 
-        status.Should().Be(StatusCodes.Status400BadRequest);
+        status.Should().Be(StatusCodes.Status503ServiceUnavailable);
         body.Should().Contain("all providers exhausted");
     }
 
     [Fact]
-    public async Task CacheMiss_ProviderThrows_Returns400WithMessage()
+    public async Task CacheMiss_ProviderThrows_Returns503WithMessage()
     {
         CacheMiss();
         _router.TranslateAsync(Arg.Any<TranslationBatchRequest>(), Arg.Any<CancellationToken>())
@@ -182,7 +182,7 @@ public sealed class OnDemandTranslationEndpointTests
         IResult result = await OnDemandTranslationEndpoint.HandleAsync(Request(), _cache, _router, _translationLock, CancellationToken.None);
         (int status, string body) = await Execute(result);
 
-        status.Should().Be(StatusCodes.Status400BadRequest);
+        status.Should().Be(StatusCodes.Status503ServiceUnavailable);
         body.Should().Contain("boom-network");
     }
 

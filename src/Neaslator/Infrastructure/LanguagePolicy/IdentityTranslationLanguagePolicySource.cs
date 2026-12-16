@@ -45,7 +45,7 @@ public sealed partial class IdentityTranslationLanguagePolicySource : ITranslati
         {
             RedisValue cached = await cache.StringGetAsync(OwnerKey(ownerId)).ConfigureAwait(false);
             if (cached.HasValue && JsonSerializer.Deserialize<Cached>(cached.ToString(), Json) is { } hit)
-                return new TranslationLanguagePolicy(hit.Languages);
+                return new TranslationLanguagePolicy(hit.Languages, hit.MaxLanguages);
         }
         catch (RedisException ex)
         {
@@ -68,7 +68,7 @@ public sealed partial class IdentityTranslationLanguagePolicySource : ITranslati
             ?? throw new HttpRequestException($"identity sent no menu defaults for {ownerId}.");
 
         await RememberAsync(cache, ownerId, body).ConfigureAwait(false);
-        return new TranslationLanguagePolicy(body.TranslationLanguages);
+        return new TranslationLanguagePolicy(body.TranslationLanguages, body.MaxTranslationLanguages);
     }
 
     public async Task ForgetOrganisationAsync(Ulid orgId, CancellationToken cancellationToken)
@@ -85,7 +85,7 @@ public sealed partial class IdentityTranslationLanguagePolicySource : ITranslati
 
         try
         {
-            string value = JsonSerializer.Serialize(new Cached(body.TranslationLanguages), Json);
+            string value = JsonSerializer.Serialize(new Cached(body.TranslationLanguages, body.MaxTranslationLanguages), Json);
             await cache.SetAddAsync(OrganisationKey(orgId), OwnerKey(ownerId)).ConfigureAwait(false);
             await cache.KeyExpireAsync(OrganisationKey(orgId), CacheFor + CacheFor).ConfigureAwait(false);
             await cache.StringSetAsync(OwnerKey(ownerId), value, CacheFor).ConfigureAwait(false);
@@ -98,9 +98,10 @@ public sealed partial class IdentityTranslationLanguagePolicySource : ITranslati
 
     private sealed record MenuDefaults(
         [property: JsonPropertyName("orgId")] string? OrgId,
-        [property: JsonPropertyName("translationLanguages")] IReadOnlyList<string>? TranslationLanguages);
+        [property: JsonPropertyName("translationLanguages")] IReadOnlyList<string>? TranslationLanguages,
+        [property: JsonPropertyName("maxTranslationLanguages")] int? MaxTranslationLanguages = null);
 
-    private sealed record Cached(IReadOnlyList<string>? Languages);
+    private sealed record Cached(IReadOnlyList<string>? Languages, int? MaxLanguages = null);
 
     [LoggerMessage(EventId = 7301, Level = LogLevel.Warning,
         Message = "Garnet did not answer for the translation languages of {OwnerId}; asking identity directly")]

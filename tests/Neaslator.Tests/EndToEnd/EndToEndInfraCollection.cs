@@ -159,7 +159,7 @@ public sealed class EndToEndFixture : IAsyncLifetime
         StubProviderSuccess(GeminiMock, "gemini", "GM");
         StubProviderSuccess(OpenAiMock, "openai", "OA");
         StubHealthyModels(DeepSeekMock);
-        StubHealthyModels(GeminiMock, "/models/gemini-2.5-flash");
+        StubHealthyModels(GeminiMock, "/models/gemini-3.1-flash-lite");
         StubHealthyModels(OpenAiMock);
     }
 
@@ -173,7 +173,7 @@ public sealed class EndToEndFixture : IAsyncLifetime
     {
         if (kind == "gemini")
         {
-            server.Given(WireMockRequest.Create().WithPath("/models/gemini-2.5-flash:generateContent").UsingPost())
+            server.Given(WireMockRequest.Create().WithPath("/models/gemini-3.1-flash-lite:generateContent").UsingPost())
                 .RespondWith(WireMockResponse.Create()
                     .WithStatusCode(200)
                     .WithHeader("Content-Type", "application/json")
@@ -191,13 +191,13 @@ public sealed class EndToEndFixture : IAsyncLifetime
     public static void StubProviderStatus(WireMockServer server, string kind, int statusCode, string body = "{\"error\":\"simulated\"}")
     {
         server.Reset();
-        string path = kind == "gemini" ? "/models/gemini-2.5-flash:generateContent" : "/chat/completions";
+        string path = kind == "gemini" ? "/models/gemini-3.1-flash-lite:generateContent" : "/chat/completions";
         server.Given(WireMockRequest.Create().WithPath(path).UsingPost())
             .RespondWith(WireMockResponse.Create()
                 .WithStatusCode(statusCode)
                 .WithHeader("Content-Type", "application/json")
                 .WithBody(body));
-        server.Given(WireMockRequest.Create().WithPath(kind == "gemini" ? "/models/gemini-2.5-flash" : "/models").UsingGet())
+        server.Given(WireMockRequest.Create().WithPath(kind == "gemini" ? "/models/gemini-3.1-flash-lite" : "/models").UsingGet())
             .RespondWith(WireMockResponse.Create().WithStatusCode(statusCode));
     }
 
@@ -242,11 +242,11 @@ public sealed class EndToEndFixture : IAsyncLifetime
         using JsonDocument payloadDoc = JsonDocument.Parse(userContent);
         var items = payloadDoc.RootElement.GetProperty("items").EnumerateArray().Select(item =>
         {
-            long hash = item.GetProperty("hash").GetInt64();
+            int id = item.GetProperty("id").GetInt32();
             string name = item.GetProperty("name").GetString() ?? "";
             return new
             {
-                hash,
+                id,
                 translated_name = $"[{prefix}:{targetLang}] {name}",
                 translated_description = (string?)null
             };
@@ -489,10 +489,13 @@ public sealed class EndToEndFixture : IAsyncLifetime
             builder.UseSetting("TokenExchange:SigningKey", SigningKey);
             builder.UseSetting("Neaslator:Providers:DeepSeek:BaseUrl", deepSeekUrl);
             builder.UseSetting("Neaslator:Providers:DeepSeek:ApiKey", "ds-e2e-key");
+            builder.UseSetting("Neaslator:Providers:DeepSeek:Tier", "Primary");
             builder.UseSetting("Neaslator:Providers:Gemini:BaseUrl", geminiUrl);
             builder.UseSetting("Neaslator:Providers:Gemini:ApiKey", "gm-e2e-key");
+            builder.UseSetting("Neaslator:Providers:Gemini:Tier", "Secondary");
             builder.UseSetting("Neaslator:Providers:OpenAI:BaseUrl", openAiUrl);
             builder.UseSetting("Neaslator:Providers:OpenAI:ApiKey", "oa-e2e-key");
+            builder.UseSetting("Neaslator:Providers:OpenAI:Tier", "Degraded");
             builder.UseSetting("Neaslator:OnDemand:MaxTextLength", maxTextLength.ToString());
             builder.UseSetting("Neaslator:OnDemand:MaxPayloadBytes", maxPayloadBytes.ToString());
             builder.UseSetting("Neaslator:OnDemand:RateLimitPermitLimit", rateLimitPermits.ToString());

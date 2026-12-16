@@ -11,5 +11,7 @@ public enum TranslationUnitType
     MenuName,
     MenuDescription,
     ModifierGroupName,
-    ModifierOptionName
+    ModifierOptionName,
+    SectionDescription,
+    PortionName
 }

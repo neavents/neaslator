@@ -168,10 +168,10 @@ public sealed class CombinatoricRbacAndSecurityMatrixTests : IDisposable
         {
             // Text field
             yield return [$"text_{tag}", payload, "en", "tr", "Cafe", "Turkish", expect400 ? 400 : 200];
-            // Source lang field (> MaxLanguageCodeLength=32 -> 413; ctrl/blank -> 400; else 200)
-            yield return [$"src_{tag}", "Soup", payload, "tr", "Cafe", "Turkish", payload.Length > 32 ? 413 : expect400 ? 400 : 200];
+            // Source lang field (> MaxLanguageCodeLength=10 -> 413; ctrl/blank -> 400; else 200)
+            yield return [$"src_{tag}", "Soup", payload, "tr", "Cafe", "Turkish", payload.Length > 10 ? 413 : expect400 ? 400 : 200];
             // Target lang field
-            yield return [$"tgt_{tag}", "Soup", "en", payload, "Cafe", "Turkish", payload.Length > 32 ? 413 : expect400 ? 400 : 200];
+            yield return [$"tgt_{tag}", "Soup", "en", payload, "Cafe", "Turkish", payload.Length > 10 ? 413 : expect400 ? 400 : 200];
         }
 
         // Control chars CR/LF/Tab: allowed in Text (200), disallowed in SourceLanguageCode & TargetLanguageCode (400)

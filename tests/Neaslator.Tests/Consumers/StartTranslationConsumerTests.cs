@@ -240,8 +240,8 @@ public sealed class StartTranslationConsumerTests
             NeaslatorDbContext db = scope.ServiceProvider.GetRequiredService<NeaslatorDbContext>();
             (await db.MenuPublishSnapshots.CountAsync(s => s.MenuId == menuId)).Should().Be(1);
 
-            // Started + Completed notifications were sent to the owner group.
-            await _clientProxy.ReceivedWithAnyArgs(2).SendCoreAsync(default!, default!, default);
+            // Started (+ target list) + per-language Progress (2 langs) + Completed notifications were sent to the owner group.
+            await _clientProxy.ReceivedWithAnyArgs(5).SendCoreAsync(default!, default!, default);
         }
         finally
         {

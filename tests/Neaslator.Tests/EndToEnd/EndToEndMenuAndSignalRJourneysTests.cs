@@ -628,7 +628,7 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
         EndToEndFixture.StubProviderStatus(dsDown, "deepseek", 429);
         EndToEndFixture.StubProviderSuccess(gmUp, "gemini", "GM");
         EndToEndFixture.StubProviderSuccess(oaUp, "openai", "OA");
-        EndToEndFixture.StubHealthyModels(gmUp, "/models/gemini-2.5-flash");
+        EndToEndFixture.StubHealthyModels(gmUp, "/models/gemini-3.1-flash-lite");
         EndToEndFixture.StubHealthyModels(oaUp);
 
         await using WebApplicationFactory<Program> isoApp = await fx.CreateIsolatedAppAsync(ds: dsDown, gm: gmUp, oa: oaUp);
@@ -713,7 +713,7 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
         EndToEndFixture.StubProviderStatus(dsDown, "deepseek", 403);
         EndToEndFixture.StubProviderSuccess(gmUp, "gemini", "GM");
         EndToEndFixture.StubProviderSuccess(oaUp, "openai", "OA");
-        EndToEndFixture.StubHealthyModels(gmUp, "/models/gemini-2.5-flash");
+        EndToEndFixture.StubHealthyModels(gmUp, "/models/gemini-3.1-flash-lite");
         EndToEndFixture.StubHealthyModels(oaUp);
 
         await using WebApplicationFactory<Program> isoApp = await fx.CreateIsolatedAppAsync(ds: dsDown, gm: gmUp, oa: oaUp);

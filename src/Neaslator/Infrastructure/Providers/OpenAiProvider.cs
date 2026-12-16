@@ -62,7 +62,7 @@ public sealed class OpenAiProvider : ITranslationProvider
                 new() { Role = "user", Content = userPayload }
             ],
             Temperature = 0.1,
-            MaxTokens = 4096,
+            MaxTokens = _options.MaxOutputTokens,
             ResponseFormat = new() { Type = "json_object" }
         };
 
@@ -81,8 +81,9 @@ public sealed class OpenAiProvider : ITranslationProvider
             {
                 string errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
                 System.Net.HttpStatusCode status = response.StatusCode;
+                System.Net.Http.Headers.RetryConditionHeaderValue? retryAfter = response.Headers.RetryAfter;
                 response.Dispose();
-                return TranslationResponseParser.HttpFailure(status, errorBody, Stopwatch.GetElapsedTime(startTicks), activity);
+                return TranslationResponseParser.HttpFailure(status, errorBody, Stopwatch.GetElapsedTime(startTicks), activity, retryAfter);
             }
 
             activity?.SetTag("neaslator.provider.http_status", (int)response.StatusCode);
@@ -138,8 +139,10 @@ public sealed class OpenAiProvider : ITranslationProvider
             ? new TokenUsage(u.PromptTokens, u.CompletionTokens, u.PromptTokensDetails?.CachedTokens ?? 0)
             : new TokenUsage(0, 0, 0);
 
-        string? rawJson = chatResponse?.Choices is [{ Message.Content: string content }, ..] ? content : null;
-        return TranslationResponseParser.ParseAndValidate(rawJson, request, tokenUsage, Stopwatch.GetElapsedTime(startTicks), activity);
+        OpenAiChoice? firstChoice = chatResponse?.Choices?.FirstOrDefault();
+        bool wasTruncated = string.Equals(firstChoice?.FinishReason, "length", StringComparison.OrdinalIgnoreCase);
+        string? rawJson = firstChoice?.Message?.Content;
+        return TranslationResponseParser.ParseAndValidate(rawJson, request, tokenUsage, Stopwatch.GetElapsedTime(startTicks), activity, wasTruncated);
     }
 
     public async Task<bool> IsHealthyAsync(CancellationToken cancellationToken)
@@ -173,9 +176,11 @@ public sealed class OpenAiOptions
     public const string DefaultBaseUrl = "https://api.openai.com/v1/";
 
     public string Model { get; set; } = "gpt-4o-mini";
-    public TranslationProviderTier Tier { get; set; } = TranslationProviderTier.Degraded;
-    public int MaxBatchSize { get; set; } = 20;
+    public TranslationProviderTier Tier { get; set; } = TranslationProviderTier.Secondary;
+    public int MaxBatchSize { get; set; } = 120;
+    public int MaxOutputTokens { get; set; } = 8192;
     public int MaxConcurrentRequests { get; set; } = 30;
+    public int RequestsPerMinute { get; set; } = 60;
     public string BaseUrl { get; set; } = DefaultBaseUrl;
     public string? ApiKey { get; set; }
 
@@ -213,6 +218,7 @@ internal sealed class OpenAiChatResponse
 internal sealed class OpenAiChoice
 {
     [JsonPropertyName("message")] public OpenAiMessage Message { get; set; } = default!;
+    [JsonPropertyName("finish_reason")] public string? FinishReason { get; set; }
 }
 
 internal sealed class OpenAiUsage

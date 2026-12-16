@@ -5,10 +5,11 @@ namespace Neaslator.Infrastructure.Normalization;
 
 public static class TextNormalizer
 {
+    // Preserves ZWJ (\u200D for compound emoji), ZWNJ (\u200C for Indic/Persian shaping),
+    // and LRM/RLM/ALM (\u200E, \u200F, \u061C for RTL bidi rendering around prices/brands).
     private static readonly SearchValues<char> InvisibleCharacters = SearchValues.Create(
     [
-        '\u200B', '\u200C', '\u200D', '\uFEFF', '\u200E', '\u200F',
-        '\u2028', '\u2029', '\u00AD', '\u034F', '\u061C', '\u2060',
+        '\u200B', '\uFEFF', '\u2028', '\u2029', '\u00AD', '\u034F', '\u2060',
         '\u2061', '\u2062', '\u2063', '\u2064', '\u206A', '\u206B',
         '\u206C', '\u206D', '\u206E', '\u206F'
     ]);

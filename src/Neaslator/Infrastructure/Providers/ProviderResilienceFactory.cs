@@ -9,9 +9,9 @@ namespace Neaslator.Infrastructure.Providers;
 public sealed class ProviderResilienceOptions
 {
     public int MaxRetryAttempts { get; set; } = 2;
-    public TimeSpan RetryDelay { get; set; } = TimeSpan.FromMilliseconds(200);
-    public int CircuitMinimumThroughput { get; set; } = 3;
-    public double CircuitFailureRatio { get; set; } = 1.0;
+    public TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(1);
+    public int CircuitMinimumThroughput { get; set; } = 5;
+    public double CircuitFailureRatio { get; set; } = 0.5;
     public TimeSpan CircuitSamplingDuration { get; set; } = TimeSpan.FromSeconds(60);
     public TimeSpan CircuitBreakDuration { get; set; } = TimeSpan.FromSeconds(30);
     public TimeSpan AttemptTimeout { get; set; } = TimeSpan.FromSeconds(60);
@@ -84,6 +84,10 @@ public static class ProviderResilienceFactory
                 Delay = cfg.RetryDelay,
                 BackoffType = DelayBackoffType.Exponential,
                 UseJitter = true,
+                DelayGenerator = static args =>
+                    args.Outcome.Result?.RetryAfter is { } retryAfter
+                        ? ValueTask.FromResult<TimeSpan?>(retryAfter)
+                        : ValueTask.FromResult<TimeSpan?>(null),
                 ShouldHandle = new PredicateBuilder<TranslationBatchResult>()
                     .Handle<TimeoutRejectedException>()
                     .Handle<Exception>(ex => ex is not OperationCanceledException)

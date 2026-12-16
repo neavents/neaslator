@@ -69,8 +69,9 @@ public sealed class GeminiProvider : ITranslationProvider
             GenerationConfig = new GeminiGenerationConfig
             {
                 Temperature = 0.1,
-                MaxOutputTokens = 4096,
-                ResponseMimeType = "application/json"
+                MaxOutputTokens = _options.MaxOutputTokens,
+                ResponseMimeType = "application/json",
+                ThinkingConfig = BuildThinkingConfig(_options.Model, _options.DisableThinking)
             }
         };
 
@@ -89,8 +90,9 @@ public sealed class GeminiProvider : ITranslationProvider
             {
                 string errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
                 System.Net.HttpStatusCode status = response.StatusCode;
+                System.Net.Http.Headers.RetryConditionHeaderValue? retryAfter = response.Headers.RetryAfter;
                 response.Dispose();
-                return TranslationResponseParser.HttpFailure(status, errorBody, Stopwatch.GetElapsedTime(startTicks), activity);
+                return TranslationResponseParser.HttpFailure(status, errorBody, Stopwatch.GetElapsedTime(startTicks), activity, retryAfter);
             }
 
             activity?.SetTag("neaslator.provider.http_status", (int)response.StatusCode);
@@ -146,8 +148,13 @@ public sealed class GeminiProvider : ITranslationProvider
             ? new TokenUsage(u.PromptTokenCount, u.CandidatesTokenCount, u.CachedContentTokenCount)
             : new TokenUsage(0, 0, 0);
 
+        bool wasTruncated = string.Equals(
+            geminiResponse?.Candidates?.FirstOrDefault()?.FinishReason,
+            "MAX_TOKENS",
+            StringComparison.OrdinalIgnoreCase);
+
         string? rawJson = ExtractText(geminiResponse);
-        return TranslationResponseParser.ParseAndValidate(rawJson, request, tokenUsage, Stopwatch.GetElapsedTime(startTicks), activity);
+        return TranslationResponseParser.ParseAndValidate(rawJson, request, tokenUsage, Stopwatch.GetElapsedTime(startTicks), activity, wasTruncated);
     }
 
     public async Task<bool> IsHealthyAsync(CancellationToken cancellationToken)
@@ -175,6 +182,23 @@ public sealed class GeminiProvider : ITranslationProvider
         }
     }
 
+    internal static GeminiThinkingConfig? BuildThinkingConfig(string model, bool disableThinking)
+    {
+        if (!disableThinking)
+            return null;
+
+        // Gemini 3 and Gemini 4 models reject thinkingBudget with 400 INVALID_ARGUMENT
+        // and expect discrete thinkingLevel tiers (MINIMAL, LOW, MEDIUM, HIGH).
+        if (UsesThinkingLevel(model))
+            return new GeminiThinkingConfig { ThinkingLevel = "MINIMAL" };
+
+        return new GeminiThinkingConfig { ThinkingBudget = 0 };
+    }
+
+    internal static bool UsesThinkingLevel(string model) =>
+        model.StartsWith("gemini-3", StringComparison.OrdinalIgnoreCase)
+        || model.StartsWith("gemini-4", StringComparison.OrdinalIgnoreCase);
+
     private static string? ExtractText(GeminiGenerateContentResponse? response)
     {
         List<GeminiPart>? parts = response?.Candidates?.FirstOrDefault()?.Content?.Parts;
@@ -190,10 +214,13 @@ public sealed class GeminiOptions
 {
     public const string DefaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta/";
 
-    public string Model { get; set; } = "gemini-2.5-flash";
-    public TranslationProviderTier Tier { get; set; } = TranslationProviderTier.Secondary;
-    public int MaxBatchSize { get; set; } = 20;
+    public string Model { get; set; } = "gemini-3.1-flash-lite";
+    public TranslationProviderTier Tier { get; set; } = TranslationProviderTier.Primary;
+    public int MaxBatchSize { get; set; } = 200;
+    public int MaxOutputTokens { get; set; } = 16384;
+    public bool DisableThinking { get; set; } = true;
     public int MaxConcurrentRequests { get; set; } = 30;
+    public int RequestsPerMinute { get; set; } = 60;
     public string BaseUrl { get; set; } = DefaultBaseUrl;
     public string? ApiKey { get; set; }
 
@@ -225,6 +252,20 @@ internal sealed class GeminiGenerationConfig
     [JsonPropertyName("temperature")] public double Temperature { get; set; }
     [JsonPropertyName("maxOutputTokens")] public int MaxOutputTokens { get; set; }
     [JsonPropertyName("responseMimeType")] public string? ResponseMimeType { get; set; }
+    [JsonPropertyName("thinkingConfig")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GeminiThinkingConfig? ThinkingConfig { get; set; }
+}
+
+internal sealed class GeminiThinkingConfig
+{
+    [JsonPropertyName("thinkingBudget")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ThinkingBudget { get; set; }
+
+    [JsonPropertyName("thinkingLevel")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ThinkingLevel { get; set; }
 }
 
 internal sealed class GeminiGenerateContentResponse
@@ -236,6 +277,7 @@ internal sealed class GeminiGenerateContentResponse
 internal sealed class GeminiCandidate
 {
     [JsonPropertyName("content")] public GeminiContent? Content { get; set; }
+    [JsonPropertyName("finishReason")] public string? FinishReason { get; set; }
 }
 
 internal sealed class GeminiUsageMetadata

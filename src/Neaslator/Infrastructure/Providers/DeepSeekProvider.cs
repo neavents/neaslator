@@ -60,7 +60,7 @@ public sealed class DeepSeekProvider : ITranslationProvider
                 new() { Role = "user", Content = userPayload }
             ],
             Temperature = 0.1,
-            MaxTokens = 4096,
+            MaxTokens = _options.MaxOutputTokens,
             ResponseFormat = new() { Type = "json_object" }
         };
 
@@ -72,9 +72,10 @@ public sealed class DeepSeekProvider : ITranslationProvider
             {
                 string errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
                 System.Net.HttpStatusCode status = response.StatusCode;
+                System.Net.Http.Headers.RetryConditionHeaderValue? retryAfter = response.Headers.RetryAfter;
                 response.Dispose();
                 sw.Stop();
-                return TranslationResponseParser.HttpFailure(status, errorBody, sw.Elapsed, activity);
+                return TranslationResponseParser.HttpFailure(status, errorBody, sw.Elapsed, activity, retryAfter);
             }
 
             activity?.SetTag("neaslator.provider.http_status", (int)response.StatusCode);
@@ -134,9 +135,11 @@ public sealed class DeepSeekProvider : ITranslationProvider
         sw.Stop();
 
         TokenUsage tokenUsage = ExtractTokenUsage(chatResponse);
-        string? rawJson = chatResponse?.Choices is [{ Message.Content: string content }, ..] ? content : null;
+        DeepSeekChoice? firstChoice = chatResponse?.Choices?.FirstOrDefault();
+        bool wasTruncated = string.Equals(firstChoice?.FinishReason, "length", StringComparison.OrdinalIgnoreCase);
+        string? rawJson = firstChoice?.Message?.Content;
 
-        return TranslationResponseParser.ParseAndValidate(rawJson, request, tokenUsage, sw.Elapsed, activity);
+        return TranslationResponseParser.ParseAndValidate(rawJson, request, tokenUsage, sw.Elapsed, activity, wasTruncated);
     }
 
     public async Task<bool> IsHealthyAsync(CancellationToken cancellationToken)
@@ -181,11 +184,17 @@ public sealed class DeepSeekOptions
     public const string DefaultBaseUrl = "https://api.deepseek.com/v1/";
 
     public string Model { get; set; } = "deepseek-chat";
-    public TranslationProviderTier Tier { get; set; } = TranslationProviderTier.Primary;
-    public int MaxBatchSize { get; set; } = 20;
+    public TranslationProviderTier Tier { get; set; } = TranslationProviderTier.Degraded;
+    public int MaxBatchSize { get; set; } = 120;
+    public int MaxOutputTokens { get; set; } = 8192;
     public int MaxConcurrentRequests { get; set; } = 50;
+    public int RequestsPerMinute { get; set; } = 60;
     public string BaseUrl { get; set; } = DefaultBaseUrl;
     public string? ApiKey { get; set; }
+
+    public bool IsConfigured =>
+        !string.IsNullOrWhiteSpace(ApiKey)
+        || !string.Equals(BaseUrl.TrimEnd('/'), DefaultBaseUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
 }
 
 internal sealed class DeepSeekChatRequest
@@ -217,6 +226,7 @@ internal sealed class DeepSeekChatResponse
 internal sealed class DeepSeekChoice
 {
     [JsonPropertyName("message")] public DeepSeekMessage Message { get; set; } = default!;
+    [JsonPropertyName("finish_reason")] public string? FinishReason { get; set; }
 }
 
 internal sealed class DeepSeekUsage

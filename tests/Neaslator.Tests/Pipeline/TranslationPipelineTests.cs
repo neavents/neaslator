@@ -184,7 +184,11 @@ public sealed class TranslationPipelineTests : IDisposable
             .Returns(callInfo =>
             {
                 RedisKey[] keys = callInfo.ArgAt<RedisKey[]>(0);
-                keys.Should().AllSatisfy(k => ((string)k!).Should().NotContain(":en"));
+                keys.Should().AllSatisfy(k =>
+                {
+                    ((string)k!).Should().StartWith("neaslator:t:en:");
+                    ((string)k!).Should().NotEndWith(":en");
+                });
                 return keys.Select(_ =>
                     (RedisValue)System.Text.Json.JsonSerializer.Serialize(
                         new CachedTranslation("translated", TranslationProviderTier.Primary, 1.0f, "Soup"))

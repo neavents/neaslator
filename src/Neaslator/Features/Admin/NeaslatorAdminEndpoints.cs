@@ -13,7 +13,8 @@ namespace Neaslator.Features.Admin;
 public sealed record PurgeCacheRequest(
     string Mode = "l1_all",
     long? SourceHash = null,
-    string? TargetLanguageCode = null);
+    string? TargetLanguageCode = null,
+    string? SourceLanguageCode = null);
 
 public static class NeaslatorAdminEndpoints
 {
@@ -190,12 +191,21 @@ public static class NeaslatorAdminEndpoints
         if (snapshot is null)
             return Results.NotFound(new { error = "No translation history for this menu" });
 
+        string storedSourceLang = "tr";
+        try
+        {
+            var parsedSnapshot = System.Text.Json.JsonSerializer.Deserialize<Neaslator.Infrastructure.Diff.MenuSnapshot>(snapshot.SnapshotJson);
+            if (!string.IsNullOrWhiteSpace(parsedSnapshot?.SourceLanguageCode))
+                storedSourceLang = parsedSnapshot.SourceLanguageCode;
+        }
+        catch (System.Text.Json.JsonException) { }
+
         await publisher.Publish(new StartTranslationCommand
         {
             MenuId = parsedMenuId,
             OwnerId = snapshot.OwnerId,
             TenantId = snapshot.TenantId,
-            SourceLanguageCode = "tr",
+            SourceLanguageCode = storedSourceLang,
             VenueType = "Restaurant",
             CuisineType = "General",
             IgnorePreviousSnapshot = true,
@@ -244,7 +254,10 @@ public static class NeaslatorAdminEndpoints
                 if (body.SourceHash is null || string.IsNullOrWhiteSpace(body.TargetLanguageCode))
                     return Results.BadRequest(new { error = "SourceHash and TargetLanguageCode are required for l1_entry mode." });
 
-                await cache.InvalidateAsync(body.SourceHash.Value, body.TargetLanguageCode.Trim());
+                if (!string.IsNullOrWhiteSpace(body.SourceLanguageCode))
+                    await cache.InvalidateAsync(body.SourceLanguageCode.Trim(), body.SourceHash.Value, body.TargetLanguageCode.Trim());
+                else
+                    await cache.InvalidateAsync(body.SourceHash.Value, body.TargetLanguageCode.Trim());
                 purgedL1Keys = 1;
                 break;
 
@@ -256,12 +269,12 @@ public static class NeaslatorAdminEndpoints
                 var degradedKeys = await db.TranslationMemory
                     .AsNoTracking()
                     .Where(e => e.ProviderTier > TranslationProviderTier.Primary)
-                    .Select(e => new { e.SourceHash, e.TargetLanguageCode })
+                    .Select(e => new { e.SourceLanguageCode, e.SourceHash, e.TargetLanguageCode })
                     .ToListAsync(ct);
 
                 foreach (var item in degradedKeys)
                 {
-                    await cache.InvalidateAsync(item.SourceHash, item.TargetLanguageCode);
+                    await cache.InvalidateAsync(item.SourceLanguageCode, item.SourceHash, item.TargetLanguageCode);
                     purgedL1Keys++;
                 }
 

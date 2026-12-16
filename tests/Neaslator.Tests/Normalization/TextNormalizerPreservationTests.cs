@@ -70,26 +70,23 @@ public sealed class TextNormalizerPreservationTests
     }
 
     // ─────────────────────────────────────────────────────────────────────────────────────
-    //  DOCUMENTED CURRENT BEHAVIOR — these two cases are LOSSY. ZWNJ (U+200C) and ZWJ (U+200D)
-    //  carry meaning in Persian/Indic orthography and in emoji ZWJ sequences, but the normalizer
-    //  currently strips them as "invisible". Pinned here so the behavior is explicit and any
-    //  future change is a conscious decision. See the note in the accompanying review summary.
+    //  PRESERVED ORTHOGRAPHY & EMOJI ZWJ SEQUENCES — ZWNJ (U+200C) and ZWJ (U+200D) carry
+    //  meaning in Persian/Indic orthography and emoji ZWJ sequences and are preserved intact.
     // ─────────────────────────────────────────────────────────────────────────────────────
 
     [Fact]
-    public void Documented_PersianZwnj_IsStripped_AlteringOrthography()
+    public void PersianZwnj_IsPreserved_MaintainingOrthography()
     {
-        // Persian "کتاب‌ها" (book + ZWNJ + ها plural) normalizes to "کتابها" — the ZWNJ is removed.
+        // Persian "کتاب‌ها" (book + ZWNJ + ها plural) preserves ZWNJ intact.
         const string withZwnj = "کتاب‌ها";
-        N(withZwnj).Should().Be("کتابها");
+        N(withZwnj).Should().Be(withZwnj);
     }
 
     [Fact]
-    public void Documented_EmojiZwjSequence_IsSplit()
+    public void EmojiZwjSequence_IsPreserved()
     {
-        // Rainbow flag = white flag + VS16 + ZWJ + rainbow. Stripping the ZWJ splits it into
-        // two separate emoji (white flag, rainbow).
+        // Rainbow flag = white flag + VS16 + ZWJ + rainbow. Preserving ZWJ keeps the sequence intact.
         const string rainbowFlag = "\U0001F3F3️‍\U0001F308";
-        N(rainbowFlag).Should().Be("\U0001F3F3️\U0001F308");
+        N(rainbowFlag).Should().Be(rainbowFlag);
     }
 }

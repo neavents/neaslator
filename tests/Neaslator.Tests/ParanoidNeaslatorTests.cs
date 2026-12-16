@@ -207,9 +207,9 @@ public sealed class ParanoidNeaslatorTests : IDisposable
     // ───── OnDemandTranslationEndpoint: Invisible text, NUL/control bytes, provider edge shapes ─────
 
     [Theory]
-    [InlineData("\u200B\uFEFF\u200D")]
+    [InlineData("\u200B\uFEFF\u2060")]
     [InlineData("\u2028\u2029\u00AD")]
-    [InlineData("  \u200B \u200C \t ")]
+    [InlineData("  \u200B \u034F \t ")]
     public async Task OnDemand_InvisibleOnlyText_Returns400AndNeverCallsCacheOrProvider(string invisibleText)
     {
         (ITranslationCache cache, ITranslationRouter router, DistributedTranslationLock translationLock) = CreateOnDemandDeps();
@@ -281,7 +281,7 @@ public sealed class ParanoidNeaslatorTests : IDisposable
     }
 
     [Fact]
-    public async Task OnDemand_ProviderReportsSuccessWithEmptyTranslations_Returns400NoCrash()
+    public async Task OnDemand_ProviderReportsSuccessWithEmptyTranslations_Returns503NoCrash()
     {
         (ITranslationCache cache, ITranslationRouter router, DistributedTranslationLock translationLock) = CreateOnDemandDeps();
         router.TranslateAsync(Arg.Any<TranslationBatchRequest>(), Arg.Any<CancellationToken>())
@@ -300,7 +300,7 @@ public sealed class ParanoidNeaslatorTests : IDisposable
 
         (int status, _) = await Execute(result);
 
-        status.Should().Be(StatusCodes.Status400BadRequest);
+        status.Should().Be(StatusCodes.Status503ServiceUnavailable);
         await cache.DidNotReceive().StoreAsync(
             Arg.Any<long>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<string>(), Arg.Any<TranslationProviderTier>(), Arg.Any<string>(),
@@ -337,7 +337,7 @@ public sealed class ParanoidNeaslatorTests : IDisposable
     }
 
     [Fact]
-    public async Task OnDemand_ProviderReturnsOnlyNulAndSpaces_Returns400AndNeverStores()
+    public async Task OnDemand_ProviderReturnsOnlyNulAndSpaces_Returns502AndNeverStores()
     {
         (ITranslationCache cache, ITranslationRouter router, DistributedTranslationLock translationLock) = CreateOnDemandDeps();
         long hash = TranslationHasher.ComputeHash("Grilled Chicken");
@@ -357,7 +357,7 @@ public sealed class ParanoidNeaslatorTests : IDisposable
 
         (int status, _) = await Execute(result);
 
-        status.Should().Be(StatusCodes.Status400BadRequest);
+        status.Should().Be(StatusCodes.Status502BadGateway);
         await cache.DidNotReceive().StoreAsync(
             Arg.Any<long>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<string>(), Arg.Any<TranslationProviderTier>(), Arg.Any<string>(),

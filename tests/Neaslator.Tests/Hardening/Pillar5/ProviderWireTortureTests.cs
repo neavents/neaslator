@@ -143,7 +143,7 @@ public sealed class ProviderWireTortureTests
         handler.Requests[0].Method.Should().Be(HttpMethod.Get);
         if (providerName == "gemini")
         {
-            handler.Requests[0].Uri.Should().Contain("models/gemini-2.5-flash");
+            handler.Requests[0].Uri.Should().Contain("models/gemini-3.1-flash-lite");
             handler.Requests[0].Headers["x-goog-api-key"].Should().Be("probe-key");
         }
         else if (providerName == "openai")
@@ -204,7 +204,7 @@ public sealed class ProviderWireTortureTests
         using JsonDocument dsReqDoc = JsonDocument.Parse(dsHandler.Requests.Single().Body);
         dsReqDoc.RootElement.GetProperty("model").GetString().Should().Be("deepseek-chat");
         dsReqDoc.RootElement.GetProperty("temperature").GetDouble().Should().BeApproximately(0.1, 1e-6);
-        dsReqDoc.RootElement.GetProperty("max_tokens").GetInt32().Should().Be(4096);
+        dsReqDoc.RootElement.GetProperty("max_tokens").GetInt32().Should().Be(8192);
         dsReqDoc.RootElement.GetProperty("response_format").GetProperty("type").GetString().Should().Be("json_object");
         dsReqDoc.RootElement.GetProperty("messages").GetArrayLength().Should().Be(2);
 

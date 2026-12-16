@@ -7,7 +7,7 @@ public sealed class OnDemandTranslationOptions
 {
     public const int DefaultMaxTextLength = 4_000;
     public const int DefaultMaxPayloadBytes = 16 * 1024;
-    public const int DefaultMaxLanguageCodeLength = 32;
+    public const int DefaultMaxLanguageCodeLength = 10;
     public const int DefaultMaxContextLength = 128;
     public const int DefaultRateLimitPermitLimit = 60;
     public const int DefaultRateLimitWindowSeconds = 60;

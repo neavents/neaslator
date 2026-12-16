@@ -215,8 +215,11 @@ public sealed class RateLimiterAndQualityUpgradeGuardTests : IDisposable
 
         await cache.Received(1).StoreAsync(3001L, "A", "en", "fr", "Up-3001",
             TranslationProviderTier.Primary, "quality_upgrade", Arg.Any<float>(), Arg.Any<CancellationToken>());
-        await cache.DidNotReceive().StoreAsync(3002L, Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
-            Arg.Any<string>(), Arg.Any<TranslationProviderTier>(), Arg.Any<string>(), Arg.Any<float>(), Arg.Any<CancellationToken>());
+        // Tier 0 upgrade is still persisted even when lock returns ResolvedByPeer (old degraded L1 entry must not suppress upgrade).
+        await cache.Received(1).StoreAsync(3002L, "B", "en", "fr", "Up-3002",
+            TranslationProviderTier.Primary, "quality_upgrade", Arg.Any<float>(), Arg.Any<CancellationToken>());
+        // Only the acquired lock (3001) is released via Lua CAS script.
+        await redisDb.Received(1).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
     }
 
     [Fact]
@@ -275,7 +278,7 @@ public sealed class RateLimiterAndQualityUpgradeGuardTests : IDisposable
                 Expiry: c.GetArguments().FirstOrDefault(a => a?.GetType().Name == "Expiration")?.ToString() ?? string.Empty))
             .ToList();
         batchSets.Should().ContainSingle(x =>
-            x.Key == $"neaslator:t:{hash}:de" && x.Expiry.StartsWith("EX 2592000", StringComparison.Ordinal));
+            x.Key == $"neaslator:t:tr:{hash}:de" && x.Expiry.StartsWith("EX 2592000", StringComparison.Ordinal));
         batch.Received(1).Execute();
     }
 

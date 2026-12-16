@@ -8,7 +8,7 @@ namespace Neaslator.Tests.Hardening.Pillar2;
 
 /// <summary>
 /// Deep coverage of <see cref="TextNormalizer"/> and <see cref="TranslationHasher"/>:
-/// all 22 stripped invisible characters, Turkish/French/German/Arabic/CJK NFC/NFD equivalence,
+/// all 17 stripped invisible characters, Turkish/French/German/Arabic/CJK NFC/NFD equivalence,
 /// stackalloc vs ArrayPool buffer thresholds, and CsCheck property invariants.
 /// </summary>
 public sealed class NormalizationAndHashingMatrixTests
@@ -17,8 +17,8 @@ public sealed class NormalizationAndHashingMatrixTests
     {
         char[] chars =
         [
-            '\u200B', '\u200C', '\u200D', '\uFEFF', '\u200E', '\u200F',
-            '\u2028', '\u2029', '\u00AD', '\u034F', '\u061C', '\u2060',
+            '\u200B', '\uFEFF',
+            '\u2028', '\u2029', '\u00AD', '\u034F', '\u2060',
             '\u2061', '\u2062', '\u2063', '\u2064', '\u206A', '\u206B',
             '\u206C', '\u206D', '\u206E', '\u206F'
         ];

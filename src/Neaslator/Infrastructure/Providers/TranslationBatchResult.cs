@@ -8,6 +8,9 @@ public sealed record TranslationBatchResult
     public required IReadOnlyList<TranslatedUnit> Translations { get; init; }
     public required TokenUsage TokenUsage { get; init; }
     public string? ErrorMessage { get; init; }
+    public string? ErrorCode { get; init; }
+    public TimeSpan? RetryAfter { get; init; }
+    public bool WasTruncated { get; init; }
     public TimeSpan Latency { get; init; }
     public string ProviderName { get; init; } = "";
     public TranslationProviderTier ProviderTier { get; init; }

@@ -35,7 +35,7 @@ public sealed class TranslationPromptBuilderTests
         var prompt = TranslationPromptBuilder.BuildSystemPrompt(
             "Bar", "Japanese", "English", "Japanese");
 
-        prompt.Should().Contain("hash");
+        prompt.Should().Contain("\"id\"");
         prompt.Should().Contain("translated_name");
         prompt.Should().Contain("translated_description");
         prompt.Should().Contain("JSON");

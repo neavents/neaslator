@@ -18,7 +18,7 @@ namespace Neaslator.Tests.Pipeline;
 
 /// <summary>
 /// Coverage for the pipeline's fan-out mechanics that the base suite does not touch:
-/// the 20-unit batch chunking, first-chunk failure short-circuit, provider-tier
+/// adaptive whole-menu batch chunking, first-chunk failure short-circuit, provider-tier
 /// propagation into the cache store, and partial per-language cache resolution.
 /// Uses a mocked <see cref="ITranslationCache"/> so store calls can be asserted exactly.
 /// </summary>
@@ -122,12 +122,12 @@ public sealed class TranslationPipelineBatchingTests : IDisposable
                 };
             });
 
-        // 25 item-name units for one language -> chunks of 20 and 5.
+        // 205 item-name units for one language exceeds MaxUnitsPerSingleRequest (200) -> chunks of 200 and 5.
         TranslationPipelineResult result = await _pipeline.ExecuteAsync(
-            MenuWithItems(25), null, "en", "Restaurant", "Italian", CancellationToken.None);
+            MenuWithItems(205), null, "en", "Restaurant", "Italian", CancellationToken.None);
 
         await _router.Received(2).TranslateAsync(Arg.Any<TranslationBatchRequest>(), Arg.Any<CancellationToken>());
-        batchSizes.OrderByDescending(x => x).Should().ContainInOrder(20, 5);
+        batchSizes.OrderByDescending(x => x).Should().ContainInOrder(200, 5);
         result.CompletedLanguages.Should().Be(1);
     }
 
@@ -138,7 +138,8 @@ public sealed class TranslationPipelineBatchingTests : IDisposable
         AllMisses();
         RouterSucceedsEchoing();
 
-        await _pipeline.ExecuteAsync(MenuWithItems(20), null, "en", "Restaurant", "Italian", CancellationToken.None);
+        // Typical 80-item menu packs into 1 single whole-menu request.
+        await _pipeline.ExecuteAsync(MenuWithItems(80), null, "en", "Restaurant", "Italian", CancellationToken.None);
 
         await _router.Received(1).TranslateAsync(Arg.Any<TranslationBatchRequest>(), Arg.Any<CancellationToken>());
     }
@@ -157,9 +158,9 @@ public sealed class TranslationPipelineBatchingTests : IDisposable
                 ErrorMessage = "provider down"
             });
 
-        // 25 units -> 2 chunks, but the first failing chunk short-circuits the language.
+        // 205 units -> 2 chunks, but the first failing chunk short-circuits the language.
         TranslationPipelineResult result = await _pipeline.ExecuteAsync(
-            MenuWithItems(25), null, "en", "Restaurant", "Italian", CancellationToken.None);
+            MenuWithItems(205), null, "en", "Restaurant", "Italian", CancellationToken.None);
 
         await _router.Received(1).TranslateAsync(Arg.Any<TranslationBatchRequest>(), Arg.Any<CancellationToken>());
         result.FailedLanguages.Should().Be(1);
