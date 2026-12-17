@@ -64,6 +64,15 @@ public static class OnDemandTranslationEndpoint
         using Activity? activity = NeaslatorActivitySources.OnDemand.StartActivity("OnDemandTranslation");
         long startTicks = Stopwatch.GetTimestamp();
 
+        if (!caller.MayUseOnDemandTranslation())
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, "Forbidden");
+            return Results.Problem(
+                statusCode: StatusCodes.Status403Forbidden,
+                title: "FORBIDDEN",
+                detail: "Missing permission to trigger on-demand translations.");
+        }
+
         activity?.SetTag("neaslator.on_demand.source_language", request.SourceLanguageCode);
         activity?.SetTag("neaslator.on_demand.target_language", request.TargetLanguageCode);
         activity?.SetTag("neaslator.on_demand.text_length", request.Text?.Length ?? 0);

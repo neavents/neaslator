@@ -1,16 +1,15 @@
 namespace Neaslator;
 
-/// <summary>
-/// Who a request is from, read from the headers the identity gateway injects.
-/// </summary>
-/// <remarks>
-/// Trustworthy only behind <see cref="InternalKeyMiddleware"/>. The gateway strips every client-supplied
-/// copy of these headers and attaches the shared key only to requests it resolved to a user — always with
-/// <c>X-User-Id</c> — so the key without a user id is another service calling directly.
-/// </remarks>
-public sealed record GatewayCaller(Ulid? TenantId, bool IsPlatformAdmin, bool IsServiceCall)
+public sealed record GatewayCaller(
+    Ulid? TenantId,
+    bool IsPlatformAdmin,
+    bool IsServiceCall,
+    string? OrgRole = null,
+    IReadOnlySet<string>? Permissions = null,
+    IReadOnlySet<Ulid>? ScopedEntityIds = null)
 {
     public const string PlatformAdminRole = "platform_admin";
+    public const string OwnerRole = "owner";
 
     public static GatewayCaller From(HttpRequest request)
     {
@@ -21,15 +20,65 @@ public sealed record GatewayCaller(Ulid? TenantId, bool IsPlatformAdmin, bool Is
         bool isPlatformAdmin = roleValues.Count == 1 && string.Equals(
             roleValues[0], PlatformAdminRole, StringComparison.OrdinalIgnoreCase);
 
-        return new GatewayCaller(tenantId, isPlatformAdmin, isServiceCall);
+        string? orgRole = request.Headers["X-Org-Role"].FirstOrDefault();
+        HashSet<string>? permissions = ParsePermissions(request.Headers["X-User-Permissions"].FirstOrDefault());
+        HashSet<Ulid>? scopes = ParseScopes(request.Headers["X-Venue-Scope"].FirstOrDefault());
+
+        return new GatewayCaller(tenantId, isPlatformAdmin, isServiceCall, orgRole, permissions, scopes);
     }
 
     public bool SeesEveryTenant => IsServiceCall || IsPlatformAdmin;
 
-    /// <summary>
-    /// Whether this caller may see data belonging to <paramref name="ownerTenantId"/>. Data whose tenant was
-    /// never recorded is visible only to callers that see every tenant.
-    /// </summary>
     public bool MaySee(Ulid? ownerTenantId) =>
         SeesEveryTenant || (ownerTenantId is not null && ownerTenantId == TenantId);
+
+    public bool HasPermission(string permission)
+    {
+        if (SeesEveryTenant || string.Equals(OrgRole, OwnerRole, StringComparison.OrdinalIgnoreCase)) return true;
+        if (Permissions is null || Permissions.Count == 0) return false;
+        if (Permissions.Contains(permission) || Permissions.Contains("*")) return true;
+
+        string[] segments = permission.Split('.');
+        for (int length = segments.Length - 1; length >= 1; length--)
+        {
+            if (Permissions.Contains(string.Join('.', segments.Take(length)) + ".*")) return true;
+        }
+        return false;
+    }
+
+    public bool IsWithinScope(Ulid? entityId)
+    {
+        if (SeesEveryTenant || ScopedEntityIds is null || ScopedEntityIds.Count == 0) return true;
+        return entityId is { } id && ScopedEntityIds.Contains(id);
+    }
+
+    public bool MayWriteMenu(Ulid? ownerTenantId, Ulid? ownerId) =>
+        MaySee(ownerTenantId) && HasPermission("qrsmartmenu.menu.update") && IsWithinScope(ownerId);
+
+    public bool MayUseOnDemandTranslation() =>
+        SeesEveryTenant
+        || HasPermission("qrsmartmenu.menu.update")
+        || HasPermission("qrsmartmenu.menu.create");
+
+    private static HashSet<string>? ParsePermissions(string? header)
+    {
+        if (string.IsNullOrWhiteSpace(header)) return null;
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string p in header.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            set.Add(p);
+        return set;
+    }
+
+    private static HashSet<Ulid>? ParseScopes(string? header)
+    {
+        if (string.IsNullOrWhiteSpace(header)) return null;
+        var set = new HashSet<Ulid>();
+        foreach (string entry in header.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            int colon = entry.LastIndexOf(':');
+            string raw = colon >= 0 ? entry[(colon + 1)..] : entry;
+            if (Ulid.TryParse(raw, out Ulid id)) set.Add(id);
+        }
+        return set.Count > 0 ? set : null;
+    }
 }

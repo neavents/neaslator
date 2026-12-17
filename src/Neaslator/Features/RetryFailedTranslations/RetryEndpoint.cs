@@ -51,6 +51,12 @@ public static class RetryEndpoint
         if (snapshot is null || !caller.MaySee(snapshot.TenantId))
             return Results.NotFound(new { error = "No translation history for this menu" });
 
+        if (!caller.MayWriteMenu(snapshot.TenantId, snapshot.OwnerId))
+            return Results.Problem(
+                statusCode: StatusCodes.Status403Forbidden,
+                title: "FORBIDDEN",
+                detail: "Missing permission or venue scope to retry menu translations.");
+
         await publisher.Publish(new StartTranslationCommand
         {
             MenuId = parsedMenuId,
