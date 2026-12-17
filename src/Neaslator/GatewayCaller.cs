@@ -6,10 +6,12 @@ public sealed record GatewayCaller(
     bool IsServiceCall,
     string? OrgRole = null,
     IReadOnlySet<string>? Permissions = null,
-    IReadOnlySet<Ulid>? ScopedEntityIds = null)
+    IReadOnlySet<Ulid>? ScopedEntityIds = null,
+    IReadOnlySet<string>? Entitlements = null)
 {
     public const string PlatformAdminRole = "platform_admin";
     public const string OwnerRole = "owner";
+    public const string QrSmartMenuFeature = "qrsmartmenu";
 
     public static GatewayCaller From(HttpRequest request)
     {
@@ -21,16 +23,20 @@ public sealed record GatewayCaller(
             roleValues[0], PlatformAdminRole, StringComparison.OrdinalIgnoreCase);
 
         string? orgRole = request.Headers["X-Org-Role"].FirstOrDefault();
-        HashSet<string>? permissions = ParsePermissions(request.Headers["X-User-Permissions"].FirstOrDefault());
+        HashSet<string>? permissions = ParseCsv(request.Headers["X-User-Permissions"].FirstOrDefault());
         HashSet<Ulid>? scopes = ParseScopes(request.Headers["X-Venue-Scope"].FirstOrDefault());
+        HashSet<string>? entitlements = ParseCsv(request.Headers["X-Entitlements"].FirstOrDefault());
 
-        return new GatewayCaller(tenantId, isPlatformAdmin, isServiceCall, orgRole, permissions, scopes);
+        return new GatewayCaller(tenantId, isPlatformAdmin, isServiceCall, orgRole, permissions, scopes, entitlements);
     }
 
     public bool SeesEveryTenant => IsServiceCall || IsPlatformAdmin;
 
     public bool MaySee(Ulid? ownerTenantId) =>
         SeesEveryTenant || (ownerTenantId is not null && ownerTenantId == TenantId);
+
+    public bool HasEntitlement(string feature) =>
+        SeesEveryTenant || (Entitlements is not null && Entitlements.Contains(feature));
 
     public bool HasPermission(string permission)
     {
@@ -53,14 +59,17 @@ public sealed record GatewayCaller(
     }
 
     public bool MayWriteMenu(Ulid? ownerTenantId, Ulid? ownerId) =>
-        MaySee(ownerTenantId) && HasPermission("qrsmartmenu.menu.update") && IsWithinScope(ownerId);
+        MaySee(ownerTenantId)
+        && HasEntitlement(QrSmartMenuFeature)
+        && HasPermission("qrsmartmenu.menu.update")
+        && IsWithinScope(ownerId);
 
     public bool MayUseOnDemandTranslation() =>
         SeesEveryTenant
-        || HasPermission("qrsmartmenu.menu.update")
-        || HasPermission("qrsmartmenu.menu.create");
+        || (HasEntitlement(QrSmartMenuFeature)
+            && (HasPermission("qrsmartmenu.menu.update") || HasPermission("qrsmartmenu.menu.create")));
 
-    private static HashSet<string>? ParsePermissions(string? header)
+    private static HashSet<string>? ParseCsv(string? header)
     {
         if (string.IsNullOrWhiteSpace(header)) return null;
         var set = new HashSet<string>(StringComparer.Ordinal);
