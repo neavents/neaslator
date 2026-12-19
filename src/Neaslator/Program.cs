@@ -50,8 +50,8 @@ builder.Services.AddSingleton(ReadReplica.Create(
     builder.Configuration.GetConnectionString("NeaslatorDb"),
     builder.Configuration.GetConnectionString("PostgresRead")));
 
-builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
-    ConnectionMultiplexer.Connect(builder.Configuration.GetConnectionString("Garnet") ?? "localhost:6379"));
+builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
+    ConnectionMultiplexer.Connect(GarnetConnectionOptions.Parse(builder.Configuration.GetConnectionString("Garnet"))));
 
 builder.Services.AddScoped<TranslationCache>();
 builder.Services.AddScoped<ITranslationCache>(sp => sp.GetRequiredService<TranslationCache>());
@@ -267,11 +267,11 @@ builder.Services.AddMassTransit(cfg =>
         // broker between attempts, so a dependency that is genuinely restarting has minutes to
         // come back without this consumer holding a thread. Only after both are exhausted does
         // the message reach _error, which is what the publish-spine smoke asserts on.
-        rabbit.UseMessageRetry(r => r.Interval(3, TimeSpan.FromSeconds(5)));
         rabbit.UseDelayedRedelivery(r => r.Intervals(
             TimeSpan.FromSeconds(30),
             TimeSpan.FromMinutes(2),
             TimeSpan.FromMinutes(10)));
+        rabbit.UseMessageRetry(r => r.Interval(3, TimeSpan.FromSeconds(5)));
 
         rabbit.ConfigureEndpoints(context);
     });
