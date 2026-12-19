@@ -1,7 +1,3 @@
 kustomize:
   images:
-<<<<<<< Updated upstream
-  - neavents/neaslator=ghcr.io/neavents/neaslator:main@sha256:afa99d76545d15cf0e65e8ed488bb1e8cb213dd006837820385525f651f71191
-=======
   - neavents/neaslator=ghcr.io/neavents/neaslator:main@sha256:9925c8775bd4715631b05478564cb2c010e36ffb4d1b870c5735f39395b77e5b
->>>>>>> Stashed changes
