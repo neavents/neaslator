@@ -47,7 +47,12 @@ public sealed class StatusRetryHealthEndpointTests : IDisposable
 
     private static readonly Ulid Tenant = Ulid.NewUlid();
 
-    private static GatewayCaller Member(Ulid? tenantId = null) => new(tenantId ?? Tenant, IsPlatformAdmin: false, IsServiceCall: false);
+    private static GatewayCaller Member(Ulid? tenantId = null) => new(
+        tenantId ?? Tenant,
+        IsPlatformAdmin: false,
+        IsServiceCall: false,
+        OrgRole: GatewayCaller.OwnerRole,
+        Entitlements: new HashSet<string>(StringComparer.Ordinal) { GatewayCaller.QrSmartMenuFeature });
 
     private static readonly GatewayCaller Service = new(null, IsPlatformAdmin: false, IsServiceCall: true);
 

@@ -36,9 +36,8 @@ public sealed class RouterCostFailoverAndLanguagePolicyTests
     };
 
     [Theory]
-    [InlineData("deepseek", 1_000_000, 1_000_000, 0, 42.0)]
-    [InlineData("DEEPSEEK", 1_000_000, 1_000_000, 500_000, 35.0)]
     [InlineData("gemini", 1_000_000, 1_000_000, 0, 50.0)]
+    [InlineData("GEMINI", 1_000_000, 1_000_000, 500_000, 45.0)]
     [InlineData("openai", 1_000_000, 1_000_000, 0, 75.0)]
     [InlineData("anthropic", 1_000_000, 1_000_000, 0, 1800.0)]
     [InlineData("google", 1_000_000, 1_000_000, 0, 37.5)]
@@ -236,8 +235,8 @@ public sealed class RouterCostFailoverAndLanguagePolicyTests
         p.Permits("fr").Should().BeFalse();
 
         status = HttpStatusCode.NotFound;
-        TranslationLanguagePolicy unrestricted = await sut.GetAsync(ownerId, CancellationToken.None);
-        unrestricted.Allowed.Should().BeNull();
+        TranslationLanguagePolicy denied = await sut.GetAsync(ownerId, CancellationToken.None);
+        denied.Should().Be(TranslationLanguagePolicy.DenyAll);
 
         status = HttpStatusCode.ServiceUnavailable;
         Func<Task> fail = () => sut.GetAsync(ownerId, CancellationToken.None);

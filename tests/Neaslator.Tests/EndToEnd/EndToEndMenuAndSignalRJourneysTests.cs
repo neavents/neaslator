@@ -108,7 +108,7 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
         evt.CompletedLanguages.Should().Be(3);
         evt.FailedLanguages.Should().Be(0);
         evt.TenantId.Should().Be(tenantId);
-        evt.TranslatedMenus.Single(l => l.LanguageCode == "de").Sections[0].Items[0].TranslatedName.Should().Be($"[DS:de] Lentil-{tag}");
+        evt.TranslatedMenus.Single(l => l.LanguageCode == "de").Sections[0].Items[0].TranslatedName.Should().Be($"[GM:de] Lentil-{tag}");
 
         await using AsyncServiceScope scope = fx.App.Services.CreateAsyncScope();
         NeaslatorDbContext db = scope.ServiceProvider.GetRequiredService<NeaslatorDbContext>();
@@ -133,7 +133,7 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
         items.Should().HaveCount(3);
         items.Single(i => i.ItemId == itemId).IsSubItem.Should().NotBe(true);
         items.Single(i => i.ItemId == subA).IsSubItem.Should().BeTrue();
-        items.Single(i => i.ItemId == subB).TranslatedDescription.Should().Be($"[DS:fr] Extra meat-{tag}");
+        items.Single(i => i.ItemId == subB).TranslatedDescription.Should().Be($"[GM:fr] Extra meat-{tag}");
     }
 
     [Fact]
@@ -166,7 +166,7 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
         evt.Should().NotBeNull();
         TranslatedModifierGroupData grp = evt!.TranslatedMenus.Single(l => l.LanguageCode == "de").ModifierGroups!.Single();
         grp.Options.Single(o => o.OptionId == optHuman).TranslatedName.Should().Be("Hafer Handgemacht");
-        grp.Options.Single(o => o.OptionId == optMachine).TranslatedName.Should().Be($"[DS:de] Soy-{tag}");
+        grp.Options.Single(o => o.OptionId == optMachine).TranslatedName.Should().Be($"[GM:de] Soy-{tag}");
     }
 
     [Fact]
@@ -189,7 +189,7 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
         fr.TranslatedDescription.Should().BeNull();
         fr.Sections[0].TranslatedName.Should().Be($"DntSec-{tag}");
         fr.Sections[0].Items[0].TranslatedName.Should().Be($"DntItem-{tag}");
-        fr.Sections[0].Items[0].TranslatedDescription.Should().Be($"[DS:fr] TransDesc-{tag}");
+        fr.Sections[0].Items[0].TranslatedDescription.Should().Be($"[GM:fr] TransDesc-{tag}");
     }
 
     [Fact]
@@ -204,8 +204,8 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
         MenuTranslationCompletedEvent? evt = await fx.WaitForCompletedEventAsync(menuId);
         evt.Should().NotBeNull();
         TranslatedMenuLanguage tr = evt!.TranslatedMenus.Single(l => l.LanguageCode == "tr");
-        tr.TranslatedName.Should().Be($"[DS:tr] Summer-{tag}");
-        tr.TranslatedDescription.Should().Be($"[DS:tr] Fresh plates-{tag}");
+        tr.TranslatedName.Should().Be($"[GM:tr] Summer-{tag}");
+        tr.TranslatedDescription.Should().Be($"[GM:tr] Fresh plates-{tag}");
     }
 
     [Fact]
@@ -223,7 +223,7 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
         MenuTranslationCompletedEvent? evt = await fx.WaitForCompletedEventAsync(menuId);
         evt.Should().NotBeNull();
         evt!.TranslatedMenus.Single(l => l.LanguageCode == "en").Sections[0].Items[0].TranslatedName
-            .Should().Be($"[DS:en] {dish}");
+            .Should().Be($"[GM:en] {dish}");
     }
 
     [Fact]
@@ -237,13 +237,13 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
             menuId, $"Inc-{tag}", null, false, false,
             [Section(secId, $"Mains-{tag}", [Item(itemA, $"Steady-{tag}"), Item(itemB, $"Before-{tag}")])]));
         await PublishRequestedAsync(menuId, ownerId, tenantId, src: "en", tgt: "de");
-        (await fx.WaitForCompletedEventAsync(menuId, e => e.TranslatedMenus[0].Sections[0].Items[1].TranslatedName == $"[DS:de] Before-{tag}"))
+        (await fx.WaitForCompletedEventAsync(menuId, e => e.TranslatedMenus[0].Sections[0].Items[1].TranslatedName == $"[GM:de] Before-{tag}"))
             .Should().NotBeNull();
 
         fx.StubEditorMenu(menuId, ownerId, tenantId, BuildMenuDto(
             menuId, $"Inc-{tag}", null, false, false,
             [Section(secId, $"Mains-{tag}", [Item(itemA, $"Steady-{tag}"), Item(itemB, $"After-{tag}")])]), priority: 1);
-        int dsCallsBefore = fx.DeepSeekMock.LogEntries.Count();
+        int gmCallsBefore = fx.GeminiMock.LogEntries.Count();
 
         await fx.TestBus.Publish(new MenuPublishedEvent
         {
@@ -252,10 +252,10 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
         });
 
         MenuTranslationCompletedEvent? evt2 = await fx.WaitForCompletedEventAsync(
-            menuId, e => e.TranslatedMenus.Any(m => m.Sections.Count > 0 && m.Sections[0].Items.Any(i => i.TranslatedName == $"[DS:de] After-{tag}")));
+            menuId, e => e.TranslatedMenus.Any(m => m.Sections.Count > 0 && m.Sections[0].Items.Any(i => i.TranslatedName == $"[GM:de] After-{tag}")));
         evt2.Should().NotBeNull();
         // Differential update translates only the changed item
-        (fx.DeepSeekMock.LogEntries.Count() - dsCallsBefore).Should().BeGreaterThanOrEqualTo(1);
+        (fx.GeminiMock.LogEntries.Count() - gmCallsBefore).Should().BeGreaterThanOrEqualTo(1);
     }
 
     [Fact]
@@ -275,7 +275,7 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
 
         // Wait debounce expiry or clear debounce key in Garnet, then republish identical menu
         await fx.Garnet.GetDatabase().KeyDeleteAsync($"neaslator:debounce:{menuId}");
-        int dsBefore = fx.DeepSeekMock.LogEntries.Count();
+        int gmBefore = fx.GeminiMock.LogEntries.Count();
 
         await fx.TestBus.Publish(new MenuPublishedEvent
         {
@@ -285,7 +285,7 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
 
         MenuTranslationCompletedEvent? noop = await fx.WaitForCompletedEventAsync(menuId, e => e.TotalLanguages == 0);
         noop.Should().NotBeNull();
-        fx.DeepSeekMock.LogEntries.Count().Should().Be(dsBefore);
+        fx.GeminiMock.LogEntries.Count().Should().Be(gmBefore);
     }
 
     [Fact]
@@ -318,14 +318,14 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
         await PublishRequestedAsync(m1, o1, t1, src: "en", tgt: "fr");
         (await fx.WaitForCompletedEventAsync(m1)).Should().NotBeNull();
 
-        int dsBefore = fx.DeepSeekMock.LogEntries.Count();
+        int gmBefore = fx.GeminiMock.LogEntries.Count();
         fx.StubEditorMenu(m2, o2, t2, BuildMenuDto(m2, sharedDish));
         await PublishRequestedAsync(m2, o2, t2, src: "en", tgt: "fr");
         MenuTranslationCompletedEvent? evt2 = await fx.WaitForCompletedEventAsync(m2);
 
         evt2.Should().NotBeNull();
-        evt2!.TranslatedMenus.Single().TranslatedName.Should().Be($"[DS:fr] {sharedDish}");
-        fx.DeepSeekMock.LogEntries.Count().Should().Be(dsBefore);
+        evt2!.TranslatedMenus.Single().TranslatedName.Should().Be($"[GM:fr] {sharedDish}");
+        fx.GeminiMock.LogEntries.Count().Should().Be(gmBefore);
     }
 
     [Fact]
@@ -548,13 +548,13 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
         Ulid menuId = Ulid.NewUlid(), ownerId = Ulid.NewUlid(), orgId = Ulid.NewUlid();
         fx.StubEditorMenu(menuId, ownerId, orgId, BuildMenuDto(menuId, $"PolicySrc-{Ulid.NewUlid():N}"));
         fx.StubIdentityLanguages(ownerId, orgId, ["en"]);
-        int dsBefore = fx.DeepSeekMock.LogEntries.Count();
+        int gmBefore = fx.GeminiMock.LogEntries.Count();
 
         await PublishRequestedAsync(menuId, ownerId, orgId, src: "en");
         MenuTranslationCompletedEvent? evt = await fx.WaitForCompletedEventAsync(menuId);
         evt.Should().NotBeNull();
         evt!.TotalLanguages.Should().Be(0);
-        fx.DeepSeekMock.LogEntries.Count().Should().Be(dsBefore);
+        fx.GeminiMock.LogEntries.Count().Should().Be(gmBefore);
     }
 
     [Fact]
@@ -620,31 +620,30 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
     }
 
     [Fact]
-    public async Task E2E_29_Failover_DeepSeek429_TripsCircuit_FailsOverToGeminiSecondary()
+    public async Task E2E_29_Failover_Gemini429_TripsCircuit_FailsOverToOpenAiDegraded()
     {
-        using WireMockServer dsDown = WireMockServer.Start();
-        using WireMockServer gmUp = WireMockServer.Start();
+        using WireMockServer gmDown = WireMockServer.Start();
         using WireMockServer oaUp = WireMockServer.Start();
-        EndToEndFixture.StubProviderStatus(dsDown, "deepseek", 429);
-        EndToEndFixture.StubProviderSuccess(gmUp, "gemini", "GM");
+        EndToEndFixture.StubProviderStatus(gmDown, "gemini", 429);
         EndToEndFixture.StubProviderSuccess(oaUp, "openai", "OA");
-        EndToEndFixture.StubHealthyModels(gmUp, "/models/gemini-3.1-flash-lite");
         EndToEndFixture.StubHealthyModels(oaUp);
 
-        await using WebApplicationFactory<Program> isoApp = await fx.CreateIsolatedAppAsync(ds: dsDown, gm: gmUp, oa: oaUp);
+        // 5 failures trip Gemini circuit (MinimumThroughput = 5) -> OpenAI answers all 6
+        await using WebApplicationFactory<Program> isoApp = await fx.CreateIsolatedAppAsync(gm: gmDown, oa: oaUp, rateLimitPermits: 10);
         using HttpClient client = isoApp.CreateClient();
         client.DefaultRequestHeaders.Add("X-Internal-Key", EndToEndFixture.InternalKey);
         client.DefaultRequestHeaders.Add("X-User-Id", Ulid.NewUlid().ToString());
         client.DefaultRequestHeaders.Add("X-Tenant-Id", Ulid.NewUlid().ToString());
+        client.DefaultRequestHeaders.Add("X-Org-Role", GatewayCaller.OwnerRole);
+        client.DefaultRequestHeaders.Add("X-Entitlements", GatewayCaller.QrSmartMenuFeature);
 
-        // 3 failures trip DeepSeek circuit -> Gemini answers all 3, and 4th short-circuits DeepSeek
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 6; i++)
         {
             using HttpResponseMessage resp = await client.PostAsJsonAsync("/translate/v1/on-demand",
                 new { text = $"Failover429-{i}-{Ulid.NewUlid():N}", sourceLanguageCode = "en", targetLanguageCode = "tr" });
             resp.StatusCode.Should().Be(HttpStatusCode.OK);
             string body = await resp.Content.ReadAsStringAsync();
-            body.Should().Contain("[GM:tr]");
+            body.Should().Contain("[OA:tr]");
         }
 
         using HttpResponseMessage health = await client.GetAsync("/translate/v1/providers/health");
@@ -655,36 +654,34 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
     }
 
     [Fact]
-    public async Task E2E_30_Failover_DeepSeek401_ImmediateFailoverToGeminiSecondary()
+    public async Task E2E_30_Failover_Gemini401_ImmediateFailoverToOpenAiDegraded()
     {
-        using WireMockServer ds401 = WireMockServer.Start();
-        using WireMockServer gmUp = WireMockServer.Start();
-        EndToEndFixture.StubProviderStatus(ds401, "deepseek", 401);
-        EndToEndFixture.StubProviderSuccess(gmUp, "gemini", "GM");
+        using WireMockServer gm401 = WireMockServer.Start();
+        using WireMockServer oaUp = WireMockServer.Start();
+        EndToEndFixture.StubProviderStatus(gm401, "gemini", 401);
+        EndToEndFixture.StubProviderSuccess(oaUp, "openai", "OA");
 
-        await using WebApplicationFactory<Program> isoApp = await fx.CreateIsolatedAppAsync(ds: ds401, gm: gmUp);
+        await using WebApplicationFactory<Program> isoApp = await fx.CreateIsolatedAppAsync(gm: gm401, oa: oaUp);
         using HttpClient client = isoApp.CreateClient();
         client.DefaultRequestHeaders.Add("X-Internal-Key", EndToEndFixture.InternalKey);
 
         using HttpResponseMessage resp = await client.PostAsJsonAsync("/translate/v1/on-demand",
             new { text = $"Auth401-{Ulid.NewUlid():N}", sourceLanguageCode = "en", targetLanguageCode = "de" });
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
-        (await resp.Content.ReadAsStringAsync()).Should().Contain("[GM:de]");
-        // Non-retryable 401 calls DeepSeek only once
-        ds401.LogEntries.Count(e => e.RequestMessage?.Path == "/chat/completions").Should().Be(1);
+        (await resp.Content.ReadAsStringAsync()).Should().Contain("[OA:de]");
+        // Non-retryable 401 calls Gemini only once
+        gm401.LogEntries.Count(e => e.RequestMessage?.Path == "/models/gemini-3.1-flash-lite:generateContent").Should().Be(1);
     }
 
     [Fact]
-    public async Task E2E_31_Failover_DeepSeekAndGeminiFail_DegradesToOpenAi_StoresDegradedTier()
+    public async Task E2E_31_Failover_GeminiFails_DegradesToOpenAi_StoresDegradedTier()
     {
-        using WireMockServer dsDown = WireMockServer.Start();
         using WireMockServer gmDown = WireMockServer.Start();
         using WireMockServer oaUp = WireMockServer.Start();
-        EndToEndFixture.StubProviderStatus(dsDown, "deepseek", 503);
         EndToEndFixture.StubProviderStatus(gmDown, "gemini", 429);
         EndToEndFixture.StubProviderSuccess(oaUp, "openai", "OA");
 
-        await using WebApplicationFactory<Program> isoApp = await fx.CreateIsolatedAppAsync(ds: dsDown, gm: gmDown, oa: oaUp);
+        await using WebApplicationFactory<Program> isoApp = await fx.CreateIsolatedAppAsync(gm: gmDown, oa: oaUp);
         using HttpClient client = isoApp.CreateClient();
         client.DefaultRequestHeaders.Add("X-Internal-Key", EndToEndFixture.InternalKey);
 
@@ -707,16 +704,13 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
     [Fact]
     public async Task E2E_32_Failover_ProviderHealthEndpoint_ReflectsLiveOpenCircuitAndFallbackCounters()
     {
-        using WireMockServer dsDown = WireMockServer.Start();
-        using WireMockServer gmUp = WireMockServer.Start();
+        using WireMockServer gmDown = WireMockServer.Start();
         using WireMockServer oaUp = WireMockServer.Start();
-        EndToEndFixture.StubProviderStatus(dsDown, "deepseek", 403);
-        EndToEndFixture.StubProviderSuccess(gmUp, "gemini", "GM");
+        EndToEndFixture.StubProviderStatus(gmDown, "gemini", 403);
         EndToEndFixture.StubProviderSuccess(oaUp, "openai", "OA");
-        EndToEndFixture.StubHealthyModels(gmUp, "/models/gemini-3.1-flash-lite");
         EndToEndFixture.StubHealthyModels(oaUp);
 
-        await using WebApplicationFactory<Program> isoApp = await fx.CreateIsolatedAppAsync(ds: dsDown, gm: gmUp, oa: oaUp);
+        await using WebApplicationFactory<Program> isoApp = await fx.CreateIsolatedAppAsync(gm: gmDown, oa: oaUp);
         using HttpClient client = isoApp.CreateClient();
         client.DefaultRequestHeaders.Add("X-Internal-Key", EndToEndFixture.InternalKey);
 
@@ -729,24 +723,22 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
 
         using HttpResponseMessage health = await client.GetAsync("/translate/v1/providers/health");
         using JsonDocument doc = JsonDocument.Parse(await health.Content.ReadAsStringAsync());
-        doc.RootElement.GetProperty("isHealthy").GetBoolean().Should().BeTrue("Gemini & OpenAI remain healthy");
-        JsonElement dsNode = doc.RootElement.GetProperty("providers")[0];
-        dsNode.GetProperty("isHealthy").GetBoolean().Should().BeFalse();
-        dsNode.GetProperty("totalFallbacksFrom").GetInt64().Should().Be(3);
+        doc.RootElement.GetProperty("isHealthy").GetBoolean().Should().BeTrue("OpenAI remains healthy");
+        JsonElement gmNode = doc.RootElement.GetProperty("providers")[0];
+        gmNode.GetProperty("isHealthy").GetBoolean().Should().BeFalse();
+        gmNode.GetProperty("totalFallbacksFrom").GetInt64().Should().Be(3);
         doc.RootElement.GetProperty("providers")[1].GetProperty("totalFallbacksTo").GetInt64().Should().Be(3);
     }
 
     [Fact]
-    public async Task E2E_33_Failover_DeepSeekAndOpenAiDown_OnlyGeminiServesSecondaryTier()
+    public async Task E2E_33_Failover_OpenAiDown_OnlyGeminiServesPrimaryTier()
     {
-        using WireMockServer dsDown = WireMockServer.Start();
         using WireMockServer gmUp = WireMockServer.Start();
         using WireMockServer oaDown = WireMockServer.Start();
-        EndToEndFixture.StubProviderStatus(dsDown, "deepseek", 502);
         EndToEndFixture.StubProviderSuccess(gmUp, "gemini", "GM");
         EndToEndFixture.StubProviderStatus(oaDown, "openai", 502);
 
-        await using WebApplicationFactory<Program> isoApp = await fx.CreateIsolatedAppAsync(ds: dsDown, gm: gmUp, oa: oaDown);
+        await using WebApplicationFactory<Program> isoApp = await fx.CreateIsolatedAppAsync(gm: gmUp, oa: oaDown);
         using HttpClient client = isoApp.CreateClient();
         client.DefaultRequestHeaders.Add("X-Internal-Key", EndToEndFixture.InternalKey);
 
@@ -761,20 +753,18 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
         await using AsyncServiceScope scope = isoApp.Services.CreateAsyncScope();
         NeaslatorDbContext db = scope.ServiceProvider.GetRequiredService<NeaslatorDbContext>();
         (await db.TranslationMemory.AsNoTracking().SingleAsync(e => e.SourceHash == hash && e.TargetLanguageCode == "de"))
-            .ProviderTier.Should().Be(TranslationProviderTier.Secondary);
+            .ProviderTier.Should().Be(TranslationProviderTier.Primary);
     }
 
     [Fact]
-    public async Task E2E_34_Failover_AllThreeProvidersDown_OnDemandReturns400WithoutStoringGarbage()
+    public async Task E2E_34_Failover_AllProvidersDown_OnDemandReturns503WithoutStoringGarbage()
     {
-        using WireMockServer dsDown = WireMockServer.Start();
         using WireMockServer gmDown = WireMockServer.Start();
         using WireMockServer oaDown = WireMockServer.Start();
-        EndToEndFixture.StubProviderStatus(dsDown, "deepseek", 401);
         EndToEndFixture.StubProviderStatus(gmDown, "gemini", 401);
         EndToEndFixture.StubProviderStatus(oaDown, "openai", 401);
 
-        await using WebApplicationFactory<Program> isoApp = await fx.CreateIsolatedAppAsync(ds: dsDown, gm: gmDown, oa: oaDown);
+        await using WebApplicationFactory<Program> isoApp = await fx.CreateIsolatedAppAsync(gm: gmDown, oa: oaDown);
         using HttpClient client = isoApp.CreateClient();
         client.DefaultRequestHeaders.Add("X-Internal-Key", EndToEndFixture.InternalKey);
 
@@ -782,7 +772,7 @@ public sealed class EndToEndMenuAndSignalRJourneysTests(EndToEndFixture fx)
         using HttpResponseMessage resp = await client.PostAsJsonAsync("/translate/v1/on-demand",
             new { text = dish, sourceLanguageCode = "en", targetLanguageCode = "tr" });
 
-        resp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        resp.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
         (await resp.Content.ReadAsStringAsync()).Should().Contain("All translation providers failed");
 
         long hash = TranslationHasher.ComputeHash(TextNormalizer.Normalize(dish));

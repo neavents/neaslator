@@ -173,6 +173,10 @@ builder.Services.AddMassTransit(cfg =>
     cfg.AddConsumer<MenuPublishedConsumer>();
     cfg.AddConsumer<MenuTranslationRequestedConsumer>();
     cfg.AddConsumer<StartTranslationConsumer>(c => c.UseConcurrentMessageLimit(4));
+    cfg.AddConsumer<VenueDeletedConsumer>()
+        .Endpoint(e => e.Name = "neaslator-venue-deleted");
+    cfg.AddConsumer<OrgDeactivatedConsumer>()
+        .Endpoint(e => e.Name = "neaslator-org-deactivated");
     cfg.AddConsumer<Neaslator.Infrastructure.LanguagePolicy.TranslationLanguageSettingsChangedConsumer>();
     cfg.AddConsumer<Neaslator.Infrastructure.LanguagePolicy.TranslationEntitlementsRebuiltConsumer>();
 
@@ -201,9 +205,17 @@ builder.Services.AddMassTransit(cfg =>
     // the running bus rather than against this source.
     bool useQuorumQueues = builder.Configuration.GetValue("Messaging:UseQuorumQueues", true);
 
-    cfg.AddConfigureEndpointsCallback((registrationContext, _, endpointConfigurator) =>
+    cfg.AddConfigureEndpointsCallback((registrationContext, name, endpointConfigurator) =>
     {
-        endpointConfigurator.UseEntityFrameworkOutbox<NeaslatorDbContext>(registrationContext);
+        // StartTranslationConsumer performs multi-minute external LLM HTTP calls; exempt it from the
+        // ambient EF Inbox transaction so it never holds an open Postgres transaction across LLM calls.
+        // Idempotency and concurrency are enforced via DistributedTranslationLock and short DB transactions.
+        bool isStartTranslation = string.Equals(name, "StartTranslation", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "start-translation", StringComparison.OrdinalIgnoreCase);
+        if (!isStartTranslation)
+        {
+            endpointConfigurator.UseEntityFrameworkOutbox<NeaslatorDbContext>(registrationContext);
+        }
 
         // QUORUM, NOT CLASSIC.
         //

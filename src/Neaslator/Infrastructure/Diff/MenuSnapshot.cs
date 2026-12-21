@@ -39,6 +39,7 @@ public sealed record ModifierGroupSnapshot
 {
     public required Ulid Id { get; init; }
     public required string Name { get; init; }
+    public bool DoNotTranslateName { get; init; }
     public IReadOnlyList<ModifierOptionSnapshot> Options { get; init; } = [];
 
     /// <summary>Names a person wrote in menu-service, by language; they travel instead of the translator's.</summary>
@@ -49,6 +50,7 @@ public sealed record ModifierOptionSnapshot
 {
     public required Ulid Id { get; init; }
     public required string Name { get; init; }
+    public bool DoNotTranslateName { get; init; }
 
     /// <inheritdoc cref="ModifierGroupSnapshot.HumanNames"/>
     public IReadOnlyDictionary<string, string>? HumanNames { get; init; }
@@ -79,6 +81,7 @@ public sealed record PortionOptionSnapshot
 {
     public required Ulid Id { get; init; }
     public required string Label { get; init; }
+    public bool DoNotTranslate { get; init; }
     public IReadOnlyDictionary<string, string>? HumanNames { get; init; }
 }
 

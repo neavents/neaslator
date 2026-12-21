@@ -70,7 +70,23 @@ public sealed class MenuPublishedConsumer : IConsumer<MenuPublishedEvent>
                 new("debounce_window_seconds", _debounceWindow.TotalSeconds)
             ])));
 
-        await context.SchedulePublish(_debounceWindow, StartTranslationCommand.From(context.Message));
+        try
+        {
+            await context.SchedulePublish(_debounceWindow, StartTranslationCommand.From(context.Message));
+        }
+        catch
+        {
+            try
+            {
+                await db.KeyDeleteAsync(debounceKey);
+            }
+            catch (Exception cleanupEx)
+            {
+                _logger.LogWarning(cleanupEx, "Failed to release debounce key {DebounceKey} after SchedulePublish failure", debounceKey);
+            }
+
+            throw;
+        }
     }
 }
 

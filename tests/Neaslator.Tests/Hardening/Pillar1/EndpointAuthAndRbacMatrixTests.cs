@@ -430,6 +430,8 @@ public sealed class EndpointAuthAndRbacMatrixTests : IAsyncLifetime
         retryOwn.Headers.Add("X-Internal-Key", InternalKey);
         retryOwn.Headers.Add("X-User-Id", Ulid.NewUlid().ToString());
         retryOwn.Headers.Add("X-Tenant-Id", _tenantA.ToString());
+        retryOwn.Headers.Add("X-Org-Role", GatewayCaller.OwnerRole);
+        retryOwn.Headers.Add("X-Entitlements", GatewayCaller.QrSmartMenuFeature);
         (await _client.SendAsync(retryOwn)).StatusCode.Should().Be(HttpStatusCode.Accepted);
 
         // Platform admin can see Tenant B and Legacy menus too.

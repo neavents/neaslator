@@ -133,7 +133,8 @@ public sealed class OnDemandAdversarialAndBoundaryTests
             RateLimitPermitLimit = 1
         };
         TenantOnDemandRateLimiter limiter = new(new FakeTimeProvider(), Options.Create(opts));
-        GatewayCaller caller = new(Ulid.NewUlid(), false, false);
+        GatewayCaller caller = new(Ulid.NewUlid(), false, false, OrgRole: GatewayCaller.OwnerRole,
+            Entitlements: new HashSet<string>(StringComparer.Ordinal) { GatewayCaller.QrSmartMenuFeature });
 
         DefaultHttpContext ctx = new();
         if (contentLength.HasValue)
@@ -175,7 +176,8 @@ public sealed class OnDemandAdversarialAndBoundaryTests
                 new string('t', langLen),
                 new string('V', ctxLen),
                 new string('C', ctxLen)),
-            new GatewayCaller(Ulid.NewUlid(), false, false),
+            new GatewayCaller(Ulid.NewUlid(), false, false, OrgRole: GatewayCaller.OwnerRole,
+                Entitlements: new HashSet<string>(StringComparer.Ordinal) { GatewayCaller.QrSmartMenuFeature }),
             ctx, cache, router, tLock, null, opts, CancellationToken.None);
 
         (int status, _, _) = await Execute(result, ctx);
@@ -347,7 +349,8 @@ public sealed class OnDemandAdversarialAndBoundaryTests
         OnDemandTranslationOptions opts = new() { RateLimitPermitLimit = 1, RateLimitWindowSeconds = windowSeconds };
         TenantOnDemandRateLimiter limiter = new(clock, Options.Create(opts));
         (ITranslationCache cache, ITranslationRouter router, DistributedTranslationLock tLock) = CreateDeps();
-        GatewayCaller tenant = new(Ulid.NewUlid(), false, false);
+        GatewayCaller tenant = new(Ulid.NewUlid(), false, false, OrgRole: GatewayCaller.OwnerRole,
+            Entitlements: new HashSet<string>(StringComparer.Ordinal) { GatewayCaller.QrSmartMenuFeature });
 
         (await Execute(await OnDemandTranslationEndpoint.HandleAsync(
             new OnDemandTranslationRequest("Soup", "en", "tr"),

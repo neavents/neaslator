@@ -111,13 +111,16 @@ public sealed class CombinatoricRbacAndSecurityMatrixTests : IDisposable
     [MemberData(nameof(RbacEndpointRoleMatrix))]
     public async Task Endpoint_RoleAndTenantMatrix_EnforcesExactStatusCode(string route, string role, int expectedStatus)
     {
+        HashSet<string> menuEntitlement = new(StringComparer.Ordinal) { GatewayCaller.QrSmartMenuFeature };
+        HashSet<string> updatePerm = new(StringComparer.Ordinal) { "qrsmartmenu.menu.update" };
+
         GatewayCaller caller = role switch
         {
             "service" => new(null, false, true),
             "platform_admin" => new(null, true, false),
-            "owner_a" => new(_tenantA, false, false),
-            "owner_b" => new(_tenantB, false, false),
-            "member_a" => new(_tenantA, false, false),
+            "owner_a" => new(_tenantA, false, false, OrgRole: GatewayCaller.OwnerRole, Entitlements: menuEntitlement),
+            "owner_b" => new(_tenantB, false, false, OrgRole: GatewayCaller.OwnerRole, Entitlements: menuEntitlement),
+            "member_a" => new(_tenantA, false, false, Permissions: updatePerm, Entitlements: menuEntitlement),
             _ => new(null, false, false)
         };
 
@@ -217,7 +220,8 @@ public sealed class CombinatoricRbacAndSecurityMatrixTests : IDisposable
 
         IResult res = await OnDemandTranslationEndpoint.HandleAsync(
             new OnDemandTranslationRequest(text, src, tgt, venue, cuisine),
-            new GatewayCaller(_tenantA, false, false),
+            new GatewayCaller(_tenantA, false, false, OrgRole: GatewayCaller.OwnerRole,
+                Entitlements: new HashSet<string>(StringComparer.Ordinal) { GatewayCaller.QrSmartMenuFeature }),
             new DefaultHttpContext(),
             cache,
             router,
@@ -284,7 +288,8 @@ public sealed class CombinatoricRbacAndSecurityMatrixTests : IDisposable
                 new string('t', tgtLen),
                 new string('v', venueLen),
                 new string('c', cuisineLen)),
-            new GatewayCaller(_tenantA, false, false),
+            new GatewayCaller(_tenantA, false, false, OrgRole: GatewayCaller.OwnerRole,
+                Entitlements: new HashSet<string>(StringComparer.Ordinal) { GatewayCaller.QrSmartMenuFeature }),
             ctx,
             cache,
             Substitute.For<ITranslationRouter>(),

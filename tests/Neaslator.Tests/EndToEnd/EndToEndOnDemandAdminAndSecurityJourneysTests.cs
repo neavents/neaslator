@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Neavents.Messaging.Contracts.Translation;
 using Neaslator.Domain.Entities;
 using Neaslator.Domain.Enums;
+using Neaslator.Infrastructure.Cache;
 using Neaslator.Infrastructure.Hashing;
 using Neaslator.Infrastructure.Normalization;
 using Neaslator.Persistence;
@@ -58,13 +59,13 @@ public sealed class EndToEndOnDemandAdminAndSecurityJourneysTests(EndToEndFixtur
                 .SingleAsync(e => e.SourceHash == hash && e.TargetLanguageCode == "tr");
             row.ProviderTier.Should().Be(TranslationProviderTier.Primary);
             row.ProviderName.Should().Be("quality_upgrade");
-            row.TranslatedText.Should().Be($"[DS:tr] {dish}");
+            row.TranslatedText.Should().Be($"[GM:tr] {dish}");
         }
 
         // L1 Garnet refreshed with upgraded Primary translation
         using HttpResponseMessage od = await admin.PostAsJsonAsync("/translate/v1/on-demand",
             new { text = dish, sourceLanguageCode = "en", targetLanguageCode = "tr" });
-        (await od.Content.ReadAsStringAsync()).Should().Contain($"[DS:tr] {dish}").And.Contain("L1Garnet");
+        (await od.Content.ReadAsStringAsync()).Should().Contain($"[GM:tr] {dish}").And.Contain("L1Garnet");
     }
 
     [Fact]
@@ -174,7 +175,7 @@ public sealed class EndToEndOnDemandAdminAndSecurityJourneysTests(EndToEndFixtur
 
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
         using JsonDocument doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
-        doc.RootElement.GetProperty("translatedText").GetString().Should().Be($"[DS:en] {dish}");
+        doc.RootElement.GetProperty("translatedText").GetString().Should().Be($"[GM:en] {dish}");
         doc.RootElement.GetProperty("source").GetString().Should().Be("provider");
     }
 
@@ -187,12 +188,12 @@ public sealed class EndToEndOnDemandAdminAndSecurityJourneysTests(EndToEndFixtur
         (await client.PostAsJsonAsync("/translate/v1/on-demand",
             new { text = dish, sourceLanguageCode = "tr", targetLanguageCode = "en" })).StatusCode.Should().Be(HttpStatusCode.OK);
 
-        int dsCallsBefore = fx.DeepSeekMock.LogEntries.Count();
+        int gmCallsBefore = fx.GeminiMock.LogEntries.Count();
         using HttpResponseMessage hit = await client.PostAsJsonAsync("/translate/v1/on-demand",
             new { text = dish, sourceLanguageCode = "tr", targetLanguageCode = "en" });
         hit.StatusCode.Should().Be(HttpStatusCode.OK);
         (await hit.Content.ReadAsStringAsync()).Should().Contain("L1Garnet");
-        fx.DeepSeekMock.LogEntries.Count().Should().Be(dsCallsBefore);
+        fx.GeminiMock.LogEntries.Count().Should().Be(gmCallsBefore);
     }
 
     [Fact]
@@ -206,7 +207,7 @@ public sealed class EndToEndOnDemandAdminAndSecurityJourneysTests(EndToEndFixtur
 
         using HttpClient admin = fx.CreateClientWithHeaders(Ulid.NewUlid(), accountRole: "platform_admin");
         (await admin.PostAsJsonAsync("/translate/v1/admin/cache/purge",
-            new { mode = "l1_entry", sourceHash = hash, targetLanguageCode = "de" })).StatusCode.Should().Be(HttpStatusCode.OK);
+            new { mode = "l1_entry", sourceLanguageCode = "en", sourceHash = hash, targetLanguageCode = "de" })).StatusCode.Should().Be(HttpStatusCode.OK);
 
         using HttpResponseMessage l2Resp = await client.PostAsJsonAsync("/translate/v1/on-demand",
             new { text = dish, sourceLanguageCode = "en", targetLanguageCode = "de" });
@@ -233,12 +234,12 @@ public sealed class EndToEndOnDemandAdminAndSecurityJourneysTests(EndToEndFixtur
             new { text = dish, sourceLanguageCode = "en", targetLanguageCode = "fr" })).StatusCode.Should().Be(HttpStatusCode.OK);
 
         // Poison L1 value in Garnet
-        await fx.Garnet.GetDatabase().StringSetAsync($"neaslator:t:{hash}:fr", "{corrupt-l1-payload");
+        await fx.Garnet.GetDatabase().StringSetAsync(TranslationCacheKeys.Entry("en", hash, "fr"), "{corrupt-l1-payload");
 
         using HttpResponseMessage healed = await client.PostAsJsonAsync("/translate/v1/on-demand",
             new { text = dish, sourceLanguageCode = "en", targetLanguageCode = "fr" });
         healed.StatusCode.Should().Be(HttpStatusCode.OK);
-        (await healed.Content.ReadAsStringAsync()).Should().Contain($"[DS:fr] {dish}").And.Contain("L2PostgreSql");
+        (await healed.Content.ReadAsStringAsync()).Should().Contain($"[GM:fr] {dish}").And.Contain("L2PostgreSql");
     }
 
     [Fact]
@@ -316,7 +317,7 @@ public sealed class EndToEndOnDemandAdminAndSecurityJourneysTests(EndToEndFixtur
     public async Task E2E_48_OnDemand_ConcurrentStampede_LockCoalescesToSingleLlmCall()
     {
         string dish = $"E2EStampede-{Ulid.NewUlid():N}";
-        int dsBefore = fx.DeepSeekMock.LogEntries.Count();
+        int gmBefore = fx.GeminiMock.LogEntries.Count();
 
         Task<HttpResponseMessage>[] calls = Enumerable.Range(0, 10).Select(_ =>
         {
@@ -327,7 +328,7 @@ public sealed class EndToEndOnDemandAdminAndSecurityJourneysTests(EndToEndFixtur
 
         HttpResponseMessage[] responses = await Task.WhenAll(calls);
         responses.Should().OnlyContain(r => r.StatusCode == HttpStatusCode.OK);
-        (fx.DeepSeekMock.LogEntries.Count() - dsBefore).Should().BeLessThanOrEqualTo(2);
+        (fx.GeminiMock.LogEntries.Count() - gmBefore).Should().BeLessThanOrEqualTo(2);
     }
 
     [Fact]
@@ -335,7 +336,7 @@ public sealed class EndToEndOnDemandAdminAndSecurityJourneysTests(EndToEndFixtur
     {
         using HttpClient client = fx.CreateClientWithHeaders(Ulid.NewUlid(), Ulid.NewUlid());
         (await client.PostAsJsonAsync("/translate/v1/on-demand",
-            new { text = "\u200B\uFEFF\u200D", sourceLanguageCode = "en", targetLanguageCode = "tr" }))
+            new { text = "\u200B\uFEFF\u2060", sourceLanguageCode = "en", targetLanguageCode = "tr" }))
             .StatusCode.Should().Be(HttpStatusCode.BadRequest);
 
         (await client.PostAsJsonAsync("/translate/v1/on-demand",
@@ -351,7 +352,7 @@ public sealed class EndToEndOnDemandAdminAndSecurityJourneysTests(EndToEndFixtur
         using HttpResponseMessage resp = await client.PostAsJsonAsync("/translate/v1/on-demand",
             new { text = payload, sourceLanguageCode = "en", targetLanguageCode = "tr" });
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
-        (await resp.Content.ReadAsStringAsync()).Should().Contain("[DS:tr]");
+        (await resp.Content.ReadAsStringAsync()).Should().Contain("[GM:tr]");
     }
 
     [Fact]
@@ -374,7 +375,7 @@ public sealed class EndToEndOnDemandAdminAndSecurityJourneysTests(EndToEndFixtur
         using HttpResponseMessage resp = await admin.GetAsync("/translate/v1/admin/jobs");
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
         using JsonDocument doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
-        doc.RootElement.GetProperty("providers").GetArrayLength().Should().Be(3);
+        doc.RootElement.GetProperty("providers").GetArrayLength().Should().Be(2);
     }
 
     [Fact]
@@ -443,11 +444,11 @@ public sealed class EndToEndOnDemandAdminAndSecurityJourneysTests(EndToEndFixtur
         long h1 = TranslationHasher.ComputeHash(d1), h2 = TranslationHasher.ComputeHash(d2);
         using HttpClient admin = fx.CreateClientWithHeaders(Ulid.NewUlid(), accountRole: "platform_admin");
         using HttpResponseMessage purge = await admin.PostAsJsonAsync("/translate/v1/admin/cache/purge",
-            new { mode = "l1_entry", sourceHash = h1, targetLanguageCode = "tr" });
+            new { mode = "l1_entry", sourceLanguageCode = "en", sourceHash = h1, targetLanguageCode = "tr" });
         purge.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        (await fx.Garnet.GetDatabase().KeyExistsAsync($"neaslator:t:{h1}:tr")).Should().BeFalse();
-        (await fx.Garnet.GetDatabase().KeyExistsAsync($"neaslator:t:{h2}:tr")).Should().BeTrue();
+        (await fx.Garnet.GetDatabase().KeyExistsAsync(TranslationCacheKeys.Entry("en", h1, "tr"))).Should().BeFalse();
+        (await fx.Garnet.GetDatabase().KeyExistsAsync(TranslationCacheKeys.Entry("en", h2, "tr"))).Should().BeTrue();
     }
 
     [Fact]
@@ -461,7 +462,7 @@ public sealed class EndToEndOnDemandAdminAndSecurityJourneysTests(EndToEndFixtur
         using HttpClient admin = fx.CreateClientWithHeaders(Ulid.NewUlid(), accountRole: "platform_admin");
         using HttpResponseMessage purge = await admin.PostAsJsonAsync("/translate/v1/admin/cache/purge", new { mode = "l1_all" });
         purge.StatusCode.Should().Be(HttpStatusCode.OK);
-        (await fx.Garnet.GetDatabase().KeyExistsAsync($"neaslator:t:{hash}:tr")).Should().BeFalse();
+        (await fx.Garnet.GetDatabase().KeyExistsAsync(TranslationCacheKeys.Entry("en", hash, "tr"))).Should().BeFalse();
 
         // Postgres L2 remains intact
         using HttpResponseMessage next = await client.PostAsJsonAsync("/translate/v1/on-demand", new { text = dish, sourceLanguageCode = "en", targetLanguageCode = "tr" });
@@ -493,13 +494,13 @@ public sealed class EndToEndOnDemandAdminAndSecurityJourneysTests(EndToEndFixtur
                 });
             await db.SaveChangesAsync();
         }
-        await fx.Garnet.GetDatabase().StringSetAsync($"neaslator:t:{dHash}:tr", "{\"TranslatedText\":\"Drop\",\"ProviderTier\":2,\"ConfidenceScore\":1,\"NormalizedSourceText\":\"x\"}");
+        await fx.Garnet.GetDatabase().StringSetAsync(TranslationCacheKeys.Entry("en", dHash, "tr"), "{\"TranslatedText\":\"Drop\",\"ProviderTier\":2,\"ConfidenceScore\":1,\"NormalizedSourceText\":\"x\"}");
 
         using HttpClient admin = fx.CreateClientWithHeaders(Ulid.NewUlid(), accountRole: "platform_admin");
         using HttpResponseMessage purge = await admin.PostAsJsonAsync("/translate/v1/admin/cache/purge", new { mode = "degraded_db" });
         purge.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        (await fx.Garnet.GetDatabase().KeyExistsAsync($"neaslator:t:{dHash}:tr")).Should().BeFalse();
+        (await fx.Garnet.GetDatabase().KeyExistsAsync(TranslationCacheKeys.Entry("en", dHash, "tr"))).Should().BeFalse();
         await using AsyncServiceScope verifyScope = fx.App.Services.CreateAsyncScope();
         NeaslatorDbContext verifyDb = verifyScope.ServiceProvider.GetRequiredService<NeaslatorDbContext>();
         (await verifyDb.TranslationMemory.AnyAsync(e => e.SourceHash == pHash)).Should().BeTrue();
@@ -541,7 +542,7 @@ public sealed class EndToEndOnDemandAdminAndSecurityJourneysTests(EndToEndFixtur
 
         MenuTranslationCompletedEvent? evt = await fx.WaitForCompletedEventAsync(menuId);
         evt.Should().NotBeNull();
-        evt!.TranslatedMenus.Single(l => l.LanguageCode == "fr").TranslatedName.Should().Be($"[DS:fr] {dish}");
+        evt!.TranslatedMenus.Single(l => l.LanguageCode == "fr").TranslatedName.Should().Be($"[GM:fr] {dish}");
     }
 
     [Fact]

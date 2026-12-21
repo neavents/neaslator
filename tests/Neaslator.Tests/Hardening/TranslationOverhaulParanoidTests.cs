@@ -311,7 +311,8 @@ public sealed class TranslationOverhaulParanoidTests
             RateLimitWindowSeconds = 60
         }));
 
-        GatewayCaller caller = new(Ulid.NewUlid(), false, false);
+        GatewayCaller caller = new(Ulid.NewUlid(), false, false, OrgRole: GatewayCaller.OwnerRole,
+            Entitlements: new HashSet<string>(StringComparer.Ordinal) { GatewayCaller.QrSmartMenuFeature });
 
         // 1. Prompt injection via newline in VenueType -> 400 BadRequest
         IResult injected = await OnDemandTranslationEndpoint.HandleAsync(

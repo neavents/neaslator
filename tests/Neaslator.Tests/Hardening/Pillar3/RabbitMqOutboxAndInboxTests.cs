@@ -281,7 +281,8 @@ public sealed class RabbitMqOutboxAndInboxTests(SharedInfraFixture infra)
             IResult r1 = await RetryEndpoint.HandleAsync(
                 menuUserRetry.ToString(),
                 new RetryTranslationRequest("en", "Cafe", "Coffee"),
-                new GatewayCaller(tenantId, false, false),
+                new GatewayCaller(tenantId, false, false, OrgRole: GatewayCaller.OwnerRole,
+                    Entitlements: new HashSet<string>(StringComparer.Ordinal) { GatewayCaller.QrSmartMenuFeature }),
                 db, pub, CancellationToken.None, clock);
 
             IResult r2 = await NeaslatorAdminEndpoints.RetryDlqMenuAsync(

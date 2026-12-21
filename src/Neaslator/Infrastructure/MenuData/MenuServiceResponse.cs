@@ -50,6 +50,9 @@ internal sealed record ModifierGroupResponse
     [JsonPropertyName("name")]
     public string Name { get; init; } = "";
 
+    [JsonPropertyName("doNotTranslateName")]
+    public bool DoNotTranslateName { get; init; }
+
     [JsonPropertyName("nameTranslations")]
     public IReadOnlyDictionary<string, string>? NameTranslations { get; init; }
 
@@ -67,6 +70,9 @@ internal sealed record ModifierOptionResponse
 
     [JsonPropertyName("name")]
     public string Name { get; init; } = "";
+
+    [JsonPropertyName("doNotTranslateName")]
+    public bool DoNotTranslateName { get; init; }
 
     [JsonPropertyName("nameTranslations")]
     public IReadOnlyDictionary<string, string>? NameTranslations { get; init; }
@@ -127,6 +133,15 @@ internal sealed record PortionOptionResponse
 
     [JsonPropertyName("portion")]
     public JsonElement? Portion { get; init; }
+
+    [JsonPropertyName("doNotTranslate")]
+    public bool DoNotTranslate { get; init; }
+
+    [JsonPropertyName("doNotTranslateName")]
+    public bool DoNotTranslateName { get; init; }
+
+    [JsonPropertyName("doNotTranslateLabel")]
+    public bool DoNotTranslateLabel { get; init; }
 
     [JsonPropertyName("nameTranslations")]
     public IReadOnlyDictionary<string, string>? NameTranslations { get; init; }

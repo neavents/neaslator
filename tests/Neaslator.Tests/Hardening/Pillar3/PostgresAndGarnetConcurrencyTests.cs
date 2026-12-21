@@ -83,36 +83,42 @@ public sealed class PostgresAndGarnetConcurrencyTests(SharedInfraFixture infra)
         FakeTimeProvider clock = new(new DateTimeOffset(2026, 11, 23, 12, 0, 0, TimeSpan.Zero));
         OnDemandTranslationOptions opts = new() { RateLimitPermitLimit = 10, RateLimitWindowSeconds = 60 };
         TenantOnDemandRateLimiter limiter = new(clock, Options.Create(opts));
-        GatewayCaller tenantA = new(Ulid.NewUlid(), false, false);
-        GatewayCaller tenantB = new(Ulid.NewUlid(), false, false);
-
-        string cachedDish = $"RateRace-{Ulid.NewUlid()}";
-        long hash = TranslationHasher.ComputeHash(cachedDish);
-        await using (NeaslatorDbContext seedDb = infra.CreateDbContext())
-        {
-            CacheService seedCache = new(infra.Garnet, seedDb);
-            await seedCache.StoreAsync(hash, cachedDish, "en", "tr", "Cached", TranslationProviderTier.Primary, "deepseek", 1f, CancellationToken.None);
-        }
+        HashSet<string> menuEntitlement = new(StringComparer.Ordinal) { GatewayCaller.QrSmartMenuFeature };
+        GatewayCaller tenantA = new(Ulid.NewUlid(), false, false, OrgRole: GatewayCaller.OwnerRole, Entitlements: menuEntitlement);
+        GatewayCaller tenantB = new(Ulid.NewUlid(), false, false, OrgRole: GatewayCaller.OwnerRole, Entitlements: menuEntitlement);
 
         ITranslationRouter router = Substitute.For<ITranslationRouter>();
+        router.TranslateAsync(Arg.Any<TranslationBatchRequest>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                TranslationBatchRequest req = ci.ArgAt<TranslationBatchRequest>(0);
+                return new TranslationBatchResult
+                {
+                    IsSuccess = true,
+                    Translations = req.Items.Select(i => new TranslatedUnit { SourceHash = i.SourceHash, TranslatedName = $"tr:{i.Name}" }).ToList(),
+                    TokenUsage = new(10, 5, 0),
+                    ProviderName = "gemini",
+                    ProviderTier = TranslationProviderTier.Primary
+                };
+            });
         DistributedLock tLock = new(infra.Garnet, clock);
         IServiceProvider sp = new ServiceCollection().AddLogging().BuildServiceProvider();
 
-        async Task<int> SendOne(GatewayCaller caller)
+        async Task<int> SendOne(GatewayCaller caller, int index)
         {
             await using NeaslatorDbContext db = infra.CreateDbContext();
             CacheService cache = new(infra.Garnet, db);
             DefaultHttpContext ctx = new() { RequestServices = sp };
             IResult res = await OnDemandTranslationEndpoint.HandleAsync(
-                new OnDemandTranslationRequest(cachedDish, "en", "tr"),
+                new OnDemandTranslationRequest($"RateRace-{Ulid.NewUlid()}-{index}", "en", "tr"),
                 caller, ctx, cache, router, tLock, limiter, opts, CancellationToken.None);
             ctx.Response.Body = new MemoryStream();
             await res.ExecuteAsync(ctx);
             return ctx.Response.StatusCode;
         }
 
-        Task<int>[] tasksA = Enumerable.Range(0, 25).Select(_ => Task.Run(() => SendOne(tenantA))).ToArray();
-        Task<int>[] tasksB = Enumerable.Range(0, 5).Select(_ => Task.Run(() => SendOne(tenantB))).ToArray();
+        Task<int>[] tasksA = Enumerable.Range(0, 25).Select(i => Task.Run(() => SendOne(tenantA, i))).ToArray();
+        Task<int>[] tasksB = Enumerable.Range(0, 5).Select(i => Task.Run(() => SendOne(tenantB, i))).ToArray();
 
         int[] statusesA = await Task.WhenAll(tasksA);
         int[] statusesB = await Task.WhenAll(tasksB);
@@ -311,7 +317,7 @@ public sealed class PostgresAndGarnetConcurrencyTests(SharedInfraFixture infra)
         counter.Count.Should().Be(beforeL1, "warm L1 Garnet hit must execute 0 SQL queries");
 
         // Invalidate L1 -> L2 Postgres hit + HitCount bump + L1 backfill
-        await cache.InvalidateAsync(hash, "fr");
+        await cache.InvalidateAsync("en", hash, "fr");
         int beforeL2 = counter.Count;
         IReadOnlyList<CacheLookup> l2 = await cache.LookupAsync(hash, text, "en", ["fr"], CancellationToken.None);
         l2.Single().Source.Should().Be(CacheOrigin.L2PostgreSql);

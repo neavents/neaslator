@@ -102,11 +102,13 @@ public sealed class TranslationLanguagePolicySourceTests
     }
 
     [Fact]
-    public async Task An_unknown_owner_is_unrestricted()
+    public async Task An_unknown_owner_fails_closed()
     {
         (IdentityTranslationLanguagePolicySource source, _) = Build(new Identity(HttpStatusCode.NotFound));
 
-        (await source.GetAsync(Owner, default)).Should().Be(TranslationLanguagePolicy.Unrestricted);
+        TranslationLanguagePolicy policy = await source.GetAsync(Owner, default);
+        policy.Should().Be(TranslationLanguagePolicy.DenyAll);
+        policy.FilterTargetLanguages(["en", "de", "fr"]).Should().BeEmpty();
     }
 
     [Theory]

@@ -95,6 +95,7 @@ public sealed class HttpMenuDataProvider : IMenuDataProvider
                         {
                             Id = x.Option.Id,
                             Label = x.Label!,
+                            DoNotTranslate = x.Option.DoNotTranslate || x.Option.DoNotTranslateName || x.Option.DoNotTranslateLabel,
                             HumanNames = HumanNames(x.Option.NameTranslations, x.Option.HumanEditedAt?.Keys.ToList()),
                         }).ToList()
                 }).ToList()
@@ -105,6 +106,7 @@ public sealed class HttpMenuDataProvider : IMenuDataProvider
                 {
                     Id = g.Id,
                     Name = g.Name,
+                    DoNotTranslateName = g.DoNotTranslateName,
                     HumanNames = HumanNames(g.NameTranslations, g.HumanEditedLanguages),
                     Options = (g.Options ?? [])
                         .Where(o => !string.IsNullOrWhiteSpace(o.Name))
@@ -112,6 +114,7 @@ public sealed class HttpMenuDataProvider : IMenuDataProvider
                         {
                             Id = o.Id,
                             Name = o.Name,
+                            DoNotTranslateName = o.DoNotTranslateName,
                             HumanNames = HumanNames(o.NameTranslations, o.HumanEditedLanguages),
                         }).ToList(),
                 }).ToList(),

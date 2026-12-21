@@ -1,8 +1,13 @@
 using System.Diagnostics;
+using System.Text.Json;
+using MassTransit;
 using Microsoft.EntityFrameworkCore;
+using Neavents.Messaging.Contracts.Translation;
 using Neaslator.Domain.Entities;
 using Neaslator.Domain.Enums;
+using Neaslator.Features.TranslateMenu;
 using Neaslator.Infrastructure.Cache;
+using Neaslator.Infrastructure.Diff;
 using Neaslator.Infrastructure.Providers;
 using Neaslator.Observability;
 using Neaslator.Persistence;
@@ -64,6 +69,7 @@ public sealed class QualityUpgradeJob : BackgroundService
         var translationLock = scope.ServiceProvider.GetService<DistributedTranslationLock>();
         var direct = scope.ServiceProvider.GetService<PostgresDirect>();
         var registrations = scope.ServiceProvider.GetService<IReadOnlyList<ProviderRegistration>>();
+        var publishEndpoint = scope.ServiceProvider.GetService<IPublishEndpoint>();
 
         // Guard against infinite 6-hourly burn loop: never spend tokens re-translating Tier 1 rows
         // when no Tier 0 (Primary) provider is configured and closed-circuit.
@@ -78,7 +84,7 @@ public sealed class QualityUpgradeJob : BackgroundService
         bool ran = await db.TryRunWithAdvisoryLockAsync(
             direct,
             "neaslator:quality-upgrade",
-            token => UpgradeDegradedEntriesCoreAsync(db, router, cache, translationLock, activity, startTicks, token),
+            token => UpgradeDegradedEntriesCoreAsync(db, router, cache, translationLock, publishEndpoint, activity, startTicks, token),
             _logger,
             ct);
 
@@ -94,6 +100,7 @@ public sealed class QualityUpgradeJob : BackgroundService
         ITranslationRouter router,
         ITranslationCache cache,
         DistributedTranslationLock? translationLock,
+        IPublishEndpoint? publishEndpoint,
         Activity? activity,
         long startTicks,
         CancellationToken ct)
@@ -129,10 +136,13 @@ public sealed class QualityUpgradeJob : BackgroundService
 
         int upgradedCount = 0;
         int failedGroupCount = 0;
+        Dictionary<(string SourceLang, string TargetLang, long SourceHash), string> upgradedTexts = [];
 
         foreach (var group in grouped)
         {
             using Activity? groupActivity = NeaslatorActivitySources.QualityUpgrade.StartActivity("QualityUpgrade.LanguageGroup");
+            string normalizedSource = TranslationCacheKeys.NormalizeLanguage(group.Key.SourceLanguageCode);
+            string normalizedTarget = TranslationCacheKeys.NormalizeLanguage(group.Key.TargetLanguageCode);
             groupActivity?.SetTag("neaslator.quality.source_language", group.Key.SourceLanguageCode);
             groupActivity?.SetTag("neaslator.quality.target_language", group.Key.TargetLanguageCode);
             groupActivity?.SetTag("neaslator.quality.group_size", group.Count());
@@ -144,6 +154,44 @@ public sealed class QualityUpgradeJob : BackgroundService
 
                 foreach (TranslationMemoryEntry[] chunk in group.Chunk(MaxBatchSize))
                 {
+                    List<BatchCacheLookupKey> lookupKeys = chunk
+                        .Select(e => new BatchCacheLookupKey(e.SourceHash, e.NormalizedSourceText))
+                        .ToList();
+                    IReadOnlyDictionary<(long SourceHash, string TargetLanguageCode), CacheLookupResult> cachedMap =
+                        await cache.LookupBatchOrFallbackAsync(lookupKeys, normalizedSource, [normalizedTarget], ct);
+
+                    List<TranslationMemoryEntry> toTranslate = [];
+                    foreach (TranslationMemoryEntry entry in chunk)
+                    {
+                        if (cachedMap.TryGetValue((entry.SourceHash, normalizedTarget), out CacheLookupResult? hit)
+                            && hit.Translation is { ProviderTier: TranslationProviderTier.Primary } primaryCached
+                            && !string.IsNullOrWhiteSpace(primaryCached.TranslatedText))
+                        {
+                            await StoreWithLockAsync(
+                                cache,
+                                translationLock,
+                                entry.SourceHash,
+                                entry.NormalizedSourceText,
+                                group.Key.SourceLanguageCode,
+                                group.Key.TargetLanguageCode,
+                                primaryCached.TranslatedText,
+                                TranslationProviderTier.Primary,
+                                "quality_upgrade_cache",
+                                primaryCached.ConfidenceScore,
+                                ct);
+
+                            upgradedTexts[(normalizedSource, normalizedTarget, entry.SourceHash)] = primaryCached.TranslatedText;
+                            groupUpgraded++;
+                        }
+                        else
+                        {
+                            toTranslate.Add(entry);
+                        }
+                    }
+
+                    if (toTranslate.Count == 0)
+                        continue;
+
                     TranslationBatchRequest request = new()
                     {
                         SourceLanguageCode = group.Key.SourceLanguageCode,
@@ -151,7 +199,7 @@ public sealed class QualityUpgradeJob : BackgroundService
                         VenueType = "General",
                         CuisineType = "General",
                         SectionName = "Menu",
-                        Items = chunk.Select(e => new TranslationBatchItem
+                        Items = toTranslate.Select(e => new TranslationBatchItem
                         {
                             SourceHash = e.SourceHash,
                             Name = e.NormalizedSourceText,
@@ -178,7 +226,7 @@ public sealed class QualityUpgradeJob : BackgroundService
 
                     foreach (TranslatedUnit translated in result.Translations)
                     {
-                        TranslationMemoryEntry? sourceEntry = chunk.FirstOrDefault(e => e.SourceHash == translated.SourceHash);
+                        TranslationMemoryEntry? sourceEntry = toTranslate.FirstOrDefault(e => e.SourceHash == translated.SourceHash);
                         if (sourceEntry is null) continue;
 
                         // Do not falsely promote a fallback/degraded result to Primary or overwrite an equal/better tier.
@@ -202,6 +250,8 @@ public sealed class QualityUpgradeJob : BackgroundService
                             providerTag,
                             translated.ConfidenceScore,
                             ct);
+
+                        upgradedTexts[(normalizedSource, normalizedTarget, translated.SourceHash)] = translated.TranslatedName;
 
                         groupActivity?.AddEvent(new ActivityEvent("quality_upgrade_entry_upgraded",
                             tags: new ActivityTagsCollection([
@@ -240,6 +290,11 @@ public sealed class QualityUpgradeJob : BackgroundService
             }
         }
 
+        if (upgradedTexts.Count > 0 && publishEndpoint is not null)
+        {
+            await RepublishAffectedMenusAsync(db, cache, publishEndpoint, upgradedTexts, ct);
+        }
+
         double durationSeconds = Stopwatch.GetElapsedTime(startTicks).TotalSeconds;
         activity?.SetTag("neaslator.quality.upgraded", upgradedCount);
         activity?.SetTag("neaslator.quality.failed_groups", failedGroupCount);
@@ -257,6 +312,113 @@ public sealed class QualityUpgradeJob : BackgroundService
         _tracker?.MarkCompleted(degraded.Count, upgradedCount, failedGroupCount);
         _logger.LogInformation("Quality upgrade completed: {Count} entries upgraded, {Failed} groups failed in {Duration:F1}s",
             upgradedCount, failedGroupCount, durationSeconds);
+    }
+
+    private async Task RepublishAffectedMenusAsync(
+        NeaslatorDbContext db,
+        ITranslationCache cache,
+        IPublishEndpoint publishEndpoint,
+        Dictionary<(string SourceLang, string TargetLang, long SourceHash), string> upgradedTexts,
+        CancellationToken ct)
+    {
+        List<MenuPublishSnapshot> snapshots = await db.MenuPublishSnapshots
+            .AsNoTracking()
+            .ToListAsync(ct);
+
+        if (snapshots.Count == 0)
+            return;
+
+        Dictionary<string, HashSet<string>> targetsBySource = [];
+        foreach ((string src, string tgt, _) in upgradedTexts.Keys)
+        {
+            if (!targetsBySource.TryGetValue(src, out HashSet<string>? targets))
+            {
+                targets = new HashSet<string>(StringComparer.Ordinal);
+                targetsBySource[src] = targets;
+            }
+            targets.Add(tgt);
+        }
+
+        int republishedCount = 0;
+        DateTimeOffset completedAt = _timeProvider.GetUtcNow();
+        long revision = completedAt.ToUnixTimeMilliseconds();
+
+        foreach (MenuPublishSnapshot row in snapshots)
+        {
+            MenuSnapshot? snapshot;
+            try
+            {
+                snapshot = JsonSerializer.Deserialize<MenuSnapshot>(row.SnapshotJson);
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+
+            if (snapshot is null || string.IsNullOrWhiteSpace(snapshot.SourceLanguageCode))
+                continue;
+
+            string sourceLang = TranslationCacheKeys.NormalizeLanguage(snapshot.SourceLanguageCode);
+            if (!targetsBySource.TryGetValue(sourceLang, out HashSet<string>? upgradedTargets))
+                continue;
+
+            HashSet<string>? completedSet = snapshot.CompletedLanguages is { Count: > 0 } completed
+                ? new HashSet<string>(completed.Select(TranslationCacheKeys.NormalizeLanguage), StringComparer.Ordinal)
+                : null;
+
+            List<BatchCacheLookupKey> lookupKeys = MenuTranslationAssembler.CollectTranslatableLookupKeys(snapshot);
+            if (lookupKeys.Count == 0)
+                continue;
+
+            HashSet<long> menuHashes = [.. lookupKeys.Select(k => k.SourceHash)];
+            List<string> affectedTargets = upgradedTargets
+                .Where(tgt => (completedSet is null || completedSet.Contains(tgt))
+                              && menuHashes.Any(h => upgradedTexts.ContainsKey((sourceLang, tgt, h))))
+                .OrderBy(tgt => tgt, StringComparer.Ordinal)
+                .ToList();
+
+            if (affectedTargets.Count == 0)
+                continue;
+
+            IReadOnlyDictionary<(long SourceHash, string TargetLanguageCode), CacheLookupResult> batchMap =
+                await cache.LookupBatchOrFallbackAsync(lookupKeys, sourceLang, affectedTargets, ct);
+
+            Dictionary<(long SourceHash, string TargetLanguageCode), string> overrides = [];
+            foreach (string tgt in affectedTargets)
+            {
+                foreach (long h in menuHashes)
+                {
+                    if (upgradedTexts.TryGetValue((sourceLang, tgt, h), out string? text))
+                        overrides[(h, tgt)] = text;
+                }
+            }
+
+            List<TranslatedMenuLanguage> translatedMenus = MenuTranslationAssembler.AssembleTranslatedMenus(
+                snapshot, affectedTargets, batchMap, overrides);
+
+            await publishEndpoint.Publish(new MenuTranslationCompletedEvent
+            {
+                MenuId = row.MenuId,
+                OwnerId = row.OwnerId,
+                TenantId = row.TenantId,
+                SourceLanguageCode = sourceLang,
+                TotalLanguages = affectedTargets.Count,
+                CompletedLanguages = affectedTargets.Count,
+                FailedLanguages = 0,
+                FailedLanguageCodes = [],
+                FailedLanguageReasons = null,
+                TranslationRevision = revision,
+                TranslatedMenus = translatedMenus,
+                CompletedAt = completedAt,
+            }, ct);
+            republishedCount++;
+        }
+
+        if (republishedCount > 0)
+        {
+            await db.SaveChangesAsync(ct);
+            _logger.LogInformation("Republished MenuTranslationCompletedEvent for {MenuCount} menu(s) after quality upgrade", republishedCount);
+        }
     }
 
     private static async Task StoreWithLockAsync(

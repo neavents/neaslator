@@ -92,22 +92,22 @@ public sealed class TranslationPipeline
 
         List<SupportedLanguage> targetLanguages = await _db.SupportedLanguages
             .Where(l => l.IsActive && l.Code != normalizedSourceLang)
-            .Where(l => normalizedTargetLang == null || l.Code == normalizedTargetLang)
             .OrderBy(l => l.SortOrder)
             .AsNoTracking()
             .ToListAsync(cancellationToken);
 
-        if (normalizedTargetLang is not null && targetLanguages.Count == 0)
-        {
-            _logger.LogWarning(
-                "Requested target language {TargetLanguage} is not an active target for source "
-                + "{SourceLanguage}; nothing to translate.",
-                normalizedTargetLang, normalizedSourceLang);
-        }
-
         TranslationLanguagePolicy policy = languagePolicy ?? TranslationLanguagePolicy.Unrestricted;
         List<string> targetCodes = policy.FilterTargetLanguages(
-            targetLanguages.Select(l => TranslationCacheKeys.NormalizeLanguage(l.Code)));
+            targetLanguages.Select(l => TranslationCacheKeys.NormalizeLanguage(l.Code)),
+            normalizedTargetLang);
+
+        if (normalizedTargetLang is not null && targetCodes.Count == 0)
+        {
+            _logger.LogWarning(
+                "Requested target language {TargetLanguage} is not permitted for source "
+                + "{SourceLanguage} under current language policy; nothing to translate.",
+                normalizedTargetLang, normalizedSourceLang);
+        }
         activity?.SetTag("neaslator.target_languages_count", targetCodes.Count);
         activity?.SetTag("neaslator.languages_restricted", policy.Allowed is not null || policy.MaxLanguages.HasValue);
         if (policy.MaxLanguages is { } planCap)

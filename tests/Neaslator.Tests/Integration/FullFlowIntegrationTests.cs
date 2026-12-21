@@ -67,6 +67,7 @@ public sealed class FullFlowIntegrationTests : IAsyncLifetime
         await Task.WhenAll(_postgres.StartAsync(), _redis.StartAsync());
         _menuService = WireMockServer.Start();
         _identity = WireMockServer.Start();
+        StubDefaultUnrestrictedIdentityPolicy();
 
         string redisConnString = $"{_redis.Hostname}:{_redis.GetMappedPublicPort(6379)},abortConnect=false";
         _garnet = await ConnectionMultiplexer.ConnectAsync(redisConnString);
@@ -267,7 +268,7 @@ public sealed class FullFlowIntegrationTests : IAsyncLifetime
 
         // Real Garnet/Redis: the L1 key exists and holds the translated value.
         IDatabase cache = _garnet.GetDatabase();
-        string key = $"neaslator:t:{Hash("Soup")}:fr";
+        string key = TranslationCacheKeys.Entry("en", Hash("Soup"), "fr");
         (await cache.KeyExistsAsync(key)).Should().BeTrue();
         CachedTranslation? stored = JsonSerializer.Deserialize<CachedTranslation>((string)(await cache.StringGetAsync(key))!);
         stored!.TranslatedText.Should().Be("[fr] Soup");
@@ -429,6 +430,26 @@ public sealed class FullFlowIntegrationTests : IAsyncLifetime
         MenuPublishSnapshot snapshot = await db.MenuPublishSnapshots.SingleAsync(s => s.MenuId == menuId);
         snapshot.TenantId.Should().Be(tenantId);
         snapshot.SnapshotJson.Should().Contain(renamed).And.NotContain(oatName + "\"");
+    }
+
+    private void StubDefaultUnrestrictedIdentityPolicy()
+    {
+        _identity
+            .Given(WireMockRequest.Create()
+                .WithPath("/internal/v1/owners/*/menu-defaults")
+                .WithHeader("X-Api-Key", "identity-test-key")
+                .UsingGet())
+            .AtPriority(100)
+            .RespondWith(WireMockResponse.Create().WithStatusCode(200)
+                .WithHeader("Content-Type", "application/json")
+                .WithBody(JsonSerializer.Serialize(new
+                {
+                    orgId = (string?)null,
+                    currency = "TRY",
+                    language = "en",
+                    timezone = "Europe/Istanbul",
+                    translationLanguages = (string[]?)null,
+                })));
     }
 
     private void StubTranslationLanguages(Ulid ownerId, Ulid orgId, string[]? languages)

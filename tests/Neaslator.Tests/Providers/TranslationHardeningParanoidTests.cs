@@ -449,7 +449,7 @@ public sealed class TranslationHardeningParanoidTests
     }
 
     [Fact]
-    public async Task IdentityTranslationLanguagePolicySource_404ReturnsUnrestricted_500FailsClosed()
+    public async Task IdentityTranslationLanguagePolicySource_404FailsClosedDenyAll_500Throws()
     {
         Ulid ownerId = Ulid.NewUlid();
         IConnectionMultiplexer garnet = Substitute.For<IConnectionMultiplexer>();
@@ -460,7 +460,7 @@ public sealed class TranslationHardeningParanoidTests
         using HttpClient http404 = new(new RecordingHandler((_, _) => new HttpResponseMessage(HttpStatusCode.NotFound)))
         { BaseAddress = new Uri("http://identity") };
         IdentityTranslationLanguagePolicySource s404 = new(http404, garnet, NullLogger<IdentityTranslationLanguagePolicySource>.Instance);
-        (await s404.GetAsync(ownerId, CancellationToken.None)).Should().Be(TranslationLanguagePolicy.Unrestricted);
+        (await s404.GetAsync(ownerId, CancellationToken.None)).Should().Be(TranslationLanguagePolicy.DenyAll);
 
         using HttpClient http503 = new(new RecordingHandler((_, _) => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)))
         { BaseAddress = new Uri("http://identity") };

@@ -127,6 +127,8 @@ public sealed class ModifiedFilesMutationKillTests
         };
         req.Headers.Add("X-User-Id", Ulid.NewUlid().ToString());
         req.Headers.Add("X-Tenant-Id", tenantId.ToString());
+        req.Headers.Add("X-Org-Role", GatewayCaller.OwnerRole);
+        req.Headers.Add("X-Entitlements", GatewayCaller.QrSmartMenuFeature);
 
         HttpResponseMessage resp = await client.SendAsync(req);
         resp.StatusCode.Should().Be(HttpStatusCode.Accepted);

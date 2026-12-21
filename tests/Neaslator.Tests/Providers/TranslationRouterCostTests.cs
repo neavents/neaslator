@@ -84,39 +84,37 @@ public sealed class TranslationRouterCostTests
     };
 
     [Fact]
-    public void DeepSeek_CostIsInputPlusOutputInCents()
+    public void Gemini_CostIsInputPlusOutputInCents()
     {
-        // deepseek pricing: input 0.14/M, output 0.28/M.
-        // 1M input (0 cached) -> 14c, 1M output -> 28c, total 42c (a value no other test emits).
-        TranslationRouter router = Router(Provider("deepseek", new TokenUsage(1_000_000, 1_000_000, 0)), _logger);
+        // gemini pricing: input 0.10/M, output 0.40/M.
+        // 1M input (0 cached) -> 10c, 1M output -> 40c, total 50c.
+        TranslationRouter router = Router(Provider("gemini", new TokenUsage(1_000_000, 1_000_000, 0)), _logger);
 
         List<CostMeasurement> costs = Capture(() => router.TranslateAsync(Request(), CancellationToken.None).GetAwaiter().GetResult());
 
-        costs.Should().Contain(m => m.Provider == "deepseek" && Math.Abs(m.Value - 42.0) < 1e-6);
+        costs.Should().Contain(m => m.Provider == "gemini" && Math.Abs(m.Value - 50.0) < 1e-6);
     }
 
     [Fact]
     public void CachedTokens_ReduceBillableInput()
     {
-        // 2M input, 1M cached -> 1M billable input -> 14c; 0 output -> 0c. Total 14c.
-        TranslationRouter router = Router(Provider("deepseek", new TokenUsage(2_000_000, 0, 1_000_000)), _logger);
+        // 2M input, 1M cached -> 1M billable input -> 10c; 0 output -> 0c. Total 10c.
+        TranslationRouter router = Router(Provider("gemini", new TokenUsage(2_000_000, 0, 1_000_000)), _logger);
 
         List<CostMeasurement> costs = Capture(() => router.TranslateAsync(Request(), CancellationToken.None).GetAwaiter().GetResult());
 
-        // 14c is also emitted by the 42c test's input portion? No - that test emits a single 42c total.
-        // This exact 14.0 total with provider deepseek is this test's signature.
-        costs.Should().Contain(m => m.Provider == "deepseek" && Math.Abs(m.Value - 14.0) < 1e-6);
+        costs.Should().Contain(m => m.Provider == "gemini" && Math.Abs(m.Value - 10.0) < 1e-6);
     }
 
     [Fact]
     public void AllInputCached_CostIsZeroForInputPortion()
     {
         // 500k input fully cached -> billable 0 -> 0c input; 0 output -> total 0c.
-        TranslationRouter router = Router(Provider("deepseek", new TokenUsage(500_000, 0, 500_000)), _logger);
+        TranslationRouter router = Router(Provider("gemini", new TokenUsage(500_000, 0, 500_000)), _logger);
 
         List<CostMeasurement> costs = Capture(() => router.TranslateAsync(Request(), CancellationToken.None).GetAwaiter().GetResult());
 
-        costs.Should().Contain(m => m.Provider == "deepseek" && Math.Abs(m.Value) < 1e-9);
+        costs.Should().Contain(m => m.Provider == "gemini" && Math.Abs(m.Value) < 1e-9);
     }
 
     [Fact]
@@ -133,10 +131,10 @@ public sealed class TranslationRouterCostTests
     public void CachedTokensExceedingInput_DoesNotProduceNegativeCost()
     {
         // Defensive: cached > input should clamp billable input to 0, never negative.
-        TranslationRouter router = Router(Provider("deepseek", new TokenUsage(100_000, 0, 999_000_000)), _logger);
+        TranslationRouter router = Router(Provider("gemini", new TokenUsage(100_000, 0, 999_000_000)), _logger);
 
         List<CostMeasurement> costs = Capture(() => router.TranslateAsync(Request(), CancellationToken.None).GetAwaiter().GetResult());
 
-        costs.Where(m => m.Provider == "deepseek").Should().OnlyContain(m => m.Value >= 0);
+        costs.Where(m => m.Provider == "gemini").Should().OnlyContain(m => m.Value >= 0);
     }
 }

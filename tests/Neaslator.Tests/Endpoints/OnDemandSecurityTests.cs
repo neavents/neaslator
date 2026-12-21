@@ -69,6 +69,11 @@ public sealed class OnDemandSecurityTests
         return (ctx.Response.StatusCode, body, retryAfter);
     }
 
+    private static GatewayCaller AuthorizedTenant(Ulid? tenantId = null) =>
+        new(tenantId ?? Ulid.NewUlid(), IsPlatformAdmin: false, IsServiceCall: false,
+            OrgRole: GatewayCaller.OwnerRole,
+            Entitlements: new HashSet<string>(StringComparer.Ordinal) { GatewayCaller.QrSmartMenuFeature });
+
     [Fact]
     public async Task OversizedText_Returns413PayloadTooLarge_BeforeCacheRateLimitOrProvider()
     {
@@ -76,7 +81,7 @@ public sealed class OnDemandSecurityTests
         FakeClock clock = new(new DateTimeOffset(2026, 11, 23, 12, 0, 0, TimeSpan.Zero));
         OnDemandTranslationOptions opts = new() { MaxTextLength = 100, RateLimitPermitLimit = 1 };
         TenantOnDemandRateLimiter limiter = new(clock, Options.Create(opts));
-        GatewayCaller tenantA = new(Ulid.NewUlid(), IsPlatformAdmin: false, IsServiceCall: false);
+        GatewayCaller tenantA = AuthorizedTenant();
 
         using ActivityListener al = new()
         {
@@ -132,7 +137,7 @@ public sealed class OnDemandSecurityTests
     {
         (ITranslationCache cache, ITranslationRouter router) = CreateMocks();
         OnDemandTranslationOptions opts = new() { MaxPayloadBytes = 512, MaxLanguageCodeLength = 10, MaxContextLength = 20 };
-        GatewayCaller caller = new(Ulid.NewUlid(), IsPlatformAdmin: false, IsServiceCall: false);
+        GatewayCaller caller = AuthorizedTenant();
 
         DefaultHttpContext bigContentCtx = new();
         bigContentCtx.Request.ContentLength = 513;
@@ -180,8 +185,8 @@ public sealed class OnDemandSecurityTests
         OnDemandTranslationOptions opts = new() { RateLimitPermitLimit = 2, RateLimitWindowSeconds = 60 };
         TenantOnDemandRateLimiter limiter = new(clock, Options.Create(opts));
 
-        GatewayCaller tenantA = new(Ulid.NewUlid(), IsPlatformAdmin: false, IsServiceCall: false);
-        GatewayCaller tenantB = new(Ulid.NewUlid(), IsPlatformAdmin: false, IsServiceCall: false);
+        GatewayCaller tenantA = AuthorizedTenant();
+        GatewayCaller tenantB = AuthorizedTenant();
 
         for (int i = 0; i < 2; i++)
         {

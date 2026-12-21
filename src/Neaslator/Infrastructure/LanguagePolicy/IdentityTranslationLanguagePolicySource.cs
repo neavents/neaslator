@@ -57,7 +57,10 @@ public sealed partial class IdentityTranslationLanguagePolicySource : ITranslati
             .ConfigureAwait(false);
 
         if (response.StatusCode == HttpStatusCode.NotFound)
-            return TranslationLanguagePolicy.Unrestricted;
+        {
+            LogUnknownOwner(_logger, ownerId);
+            return TranslationLanguagePolicy.DenyAll;
+        }
 
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException(
@@ -106,4 +109,8 @@ public sealed partial class IdentityTranslationLanguagePolicySource : ITranslati
     [LoggerMessage(EventId = 7301, Level = LogLevel.Warning,
         Message = "Garnet did not answer for the translation languages of {OwnerId}; asking identity directly")]
     private static partial void LogCacheUnavailable(ILogger logger, Exception ex, Ulid ownerId);
+
+    [LoggerMessage(EventId = 7302, Level = LogLevel.Warning,
+        Message = "Identity returned 404 for owner {OwnerId}; failing closed with DenyAll translation language policy")]
+    private static partial void LogUnknownOwner(ILogger logger, Ulid ownerId);
 }

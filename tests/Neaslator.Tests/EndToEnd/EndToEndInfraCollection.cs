@@ -161,6 +161,28 @@ public sealed class EndToEndFixture : IAsyncLifetime
         StubHealthyModels(DeepSeekMock);
         StubHealthyModels(GeminiMock, "/models/gemini-3.1-flash-lite");
         StubHealthyModels(OpenAiMock);
+        StubDefaultUnrestrictedIdentityPolicy();
+    }
+
+    public void StubDefaultUnrestrictedIdentityPolicy()
+    {
+        IdentityServiceMock
+            .Given(WireMockRequest.Create()
+                .WithPath("/internal/v1/owners/*/menu-defaults")
+                .WithHeader("X-Api-Key", InternalKey)
+                .UsingGet())
+            .AtPriority(100)
+            .RespondWith(WireMockResponse.Create()
+                .WithStatusCode(200)
+                .WithHeader("Content-Type", "application/json")
+                .WithBody(JsonSerializer.Serialize(new
+                {
+                    orgId = (string?)null,
+                    currency = "TRY",
+                    language = "tr",
+                    timezone = "Europe/Istanbul",
+                    translationLanguages = (string[]?)null
+                })));
     }
 
     public static void StubHealthyModels(WireMockServer server, string path = "/models")
@@ -313,7 +335,14 @@ public sealed class EndToEndFixture : IAsyncLifetime
         if (userId is { } u)
             client.DefaultRequestHeaders.Add("X-User-Id", u.ToString());
         if (tenantId is { } t)
+        {
             client.DefaultRequestHeaders.Add("X-Tenant-Id", t.ToString());
+            if (accountRole is null)
+            {
+                client.DefaultRequestHeaders.Add("X-Org-Role", GatewayCaller.OwnerRole);
+                client.DefaultRequestHeaders.Add("X-Entitlements", GatewayCaller.QrSmartMenuFeature);
+            }
+        }
         if (accountRole is not null)
             client.DefaultRequestHeaders.Add("X-Account-Role", accountRole);
         return client;
@@ -461,6 +490,7 @@ public sealed class EndToEndFixture : IAsyncLifetime
     {
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
+            _ = deepSeekUrl;
             if (disableMassTransitConsumers)
             {
                 Microsoft.AspNetCore.TestHost.WebHostBuilderExtensions.ConfigureTestServices(builder, services =>
@@ -487,12 +517,9 @@ public sealed class EndToEndFixture : IAsyncLifetime
             builder.UseSetting("IdentityService:BaseUrl", identityUrl);
             builder.UseSetting("IdentityService:InternalApiKey", InternalKey);
             builder.UseSetting("TokenExchange:SigningKey", SigningKey);
-            builder.UseSetting("Neaslator:Providers:DeepSeek:BaseUrl", deepSeekUrl);
-            builder.UseSetting("Neaslator:Providers:DeepSeek:ApiKey", "ds-e2e-key");
-            builder.UseSetting("Neaslator:Providers:DeepSeek:Tier", "Primary");
             builder.UseSetting("Neaslator:Providers:Gemini:BaseUrl", geminiUrl);
             builder.UseSetting("Neaslator:Providers:Gemini:ApiKey", "gm-e2e-key");
-            builder.UseSetting("Neaslator:Providers:Gemini:Tier", "Secondary");
+            builder.UseSetting("Neaslator:Providers:Gemini:Tier", "Primary");
             builder.UseSetting("Neaslator:Providers:OpenAI:BaseUrl", openAiUrl);
             builder.UseSetting("Neaslator:Providers:OpenAI:ApiKey", "oa-e2e-key");
             builder.UseSetting("Neaslator:Providers:OpenAI:Tier", "Degraded");

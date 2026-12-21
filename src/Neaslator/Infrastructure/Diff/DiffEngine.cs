@@ -68,7 +68,7 @@ public static class DiffEngine
             {
                 string currentSectionNorm = TextNormalizer.Normalize(currentSection.Name);
                 string prevSectionNorm = TextNormalizer.Normalize(prevSection.Name);
-                if (!currentSectionNorm.Equals(prevSectionNorm, StringComparison.Ordinal))
+                if (prevSection.DoNotTranslateName || !currentSectionNorm.Equals(prevSectionNorm, StringComparison.Ordinal))
                     AddSectionUnit(units, currentSection);
             }
 
@@ -76,7 +76,7 @@ public static class DiffEngine
             {
                 string curSecDesc = TextNormalizer.Normalize(currentSection.Description.AsSpan());
                 string prevSecDesc = TextNormalizer.Normalize((prevSection.Description ?? "").AsSpan());
-                if (!curSecDesc.Equals(prevSecDesc, StringComparison.Ordinal))
+                if (prevSection.DoNotTranslateDescription || !curSecDesc.Equals(prevSecDesc, StringComparison.Ordinal))
                     AddSectionDescriptionUnit(units, currentSection);
             }
 
@@ -99,7 +99,7 @@ public static class DiffEngine
                 {
                     string curName = TextNormalizer.Normalize(currentItem.Name);
                     string prevName = TextNormalizer.Normalize(prevItem.Name);
-                    if (!curName.Equals(prevName, StringComparison.Ordinal))
+                    if (prevItem.DoNotTranslateName || !curName.Equals(prevName, StringComparison.Ordinal))
                         AddNameUnit(units, currentItem, currentSection.Id);
                 }
 
@@ -107,7 +107,7 @@ public static class DiffEngine
                 {
                     string curDesc = TextNormalizer.Normalize((currentItem.Description ?? "").AsSpan());
                     string prevDesc = TextNormalizer.Normalize((prevItem.Description ?? "").AsSpan());
-                    if (!curDesc.Equals(prevDesc, StringComparison.Ordinal) &&
+                    if ((prevItem.DoNotTranslateDescription || !curDesc.Equals(prevDesc, StringComparison.Ordinal)) &&
                         !string.IsNullOrEmpty(currentItem.Description))
                         AddDescriptionUnit(units, currentItem, currentSection.Id);
                 }
@@ -117,6 +117,9 @@ public static class DiffEngine
 
                 foreach (PortionOptionSnapshot currentPortion in currentItem.Portions)
                 {
+                    if (currentPortion.DoNotTranslate)
+                        continue;
+
                     if (!previousPortions.TryGetValue(currentPortion.Id, out PortionOptionSnapshot? prevPortion))
                     {
                         AddPortionUnit(units, currentPortion, currentSection.Id);
@@ -125,7 +128,7 @@ public static class DiffEngine
 
                     string curPortion = TextNormalizer.Normalize(currentPortion.Label);
                     string prevPortionNorm = TextNormalizer.Normalize(prevPortion.Label);
-                    if (!curPortion.Equals(prevPortionNorm, StringComparison.Ordinal))
+                    if (prevPortion.DoNotTranslate || !curPortion.Equals(prevPortionNorm, StringComparison.Ordinal))
                         AddPortionUnit(units, currentPortion, currentSection.Id);
                 }
 
@@ -144,7 +147,7 @@ public static class DiffEngine
                     {
                         string curSubName = TextNormalizer.Normalize(currentSubItem.Name);
                         string prevSubName = TextNormalizer.Normalize(prevSubItem.Name);
-                        if (!curSubName.Equals(prevSubName, StringComparison.Ordinal))
+                        if (prevSubItem.DoNotTranslateName || !curSubName.Equals(prevSubName, StringComparison.Ordinal))
                             AddSubItemNameUnit(units, currentSubItem, currentSection.Id);
                     }
 
@@ -152,7 +155,7 @@ public static class DiffEngine
                     {
                         string curSubDesc = TextNormalizer.Normalize((currentSubItem.Description ?? "").AsSpan());
                         string prevSubDesc = TextNormalizer.Normalize((prevSubItem.Description ?? "").AsSpan());
-                        if (!curSubDesc.Equals(prevSubDesc, StringComparison.Ordinal) &&
+                        if ((prevSubItem.DoNotTranslateDescription || !curSubDesc.Equals(prevSubDesc, StringComparison.Ordinal)) &&
                             !string.IsNullOrEmpty(currentSubItem.Description))
                             AddSubItemDescriptionUnit(units, currentSubItem, currentSection.Id);
                     }
@@ -180,7 +183,7 @@ public static class DiffEngine
             string normalized = TextNormalizer.Normalize(current.Name);
             string previousNormalized = TextNormalizer.Normalize(previous?.Name ?? "");
 
-            if (!normalized.Equals(previousNormalized, StringComparison.Ordinal))
+            if (previous?.DoNotTranslateName == true || !normalized.Equals(previousNormalized, StringComparison.Ordinal))
             {
                 units.Add(new TranslationUnit
                 {
@@ -198,7 +201,7 @@ public static class DiffEngine
             string normalized = TextNormalizer.Normalize(current.Description.AsSpan());
             string previousNormalized = TextNormalizer.Normalize((previous?.Description ?? "").AsSpan());
 
-            if (!normalized.Equals(previousNormalized, StringComparison.Ordinal))
+            if (previous?.DoNotTranslateDescription == true || !normalized.Equals(previousNormalized, StringComparison.Ordinal))
             {
                 units.Add(new TranslationUnit
                 {
@@ -224,23 +227,49 @@ public static class DiffEngine
         foreach (ModifierGroupSnapshot group in current.ModifierGroups)
         {
             previousGroups.TryGetValue(group.Id, out ModifierGroupSnapshot? previousGroup);
-            AddModifierUnitIfChanged(units, group.Name, previousGroup?.Name, TranslationUnitType.ModifierGroupName, group.Id);
+            if (!group.DoNotTranslateName)
+            {
+                AddModifierUnitIfChanged(
+                    units,
+                    group.Name,
+                    previousGroup?.Name,
+                    previousGroup?.DoNotTranslateName == true,
+                    TranslationUnitType.ModifierGroupName,
+                    group.Id);
+            }
 
             Dictionary<Ulid, ModifierOptionSnapshot> previousOptions = IndexById(previousGroup?.Options ?? [], o => o.Id);
             foreach (ModifierOptionSnapshot option in group.Options)
             {
                 previousOptions.TryGetValue(option.Id, out ModifierOptionSnapshot? previousOption);
-                AddModifierUnitIfChanged(units, option.Name, previousOption?.Name, TranslationUnitType.ModifierOptionName, option.Id);
+                if (!option.DoNotTranslateName)
+                {
+                    AddModifierUnitIfChanged(
+                        units,
+                        option.Name,
+                        previousOption?.Name,
+                        previousOption?.DoNotTranslateName == true,
+                        TranslationUnitType.ModifierOptionName,
+                        option.Id);
+                }
             }
         }
     }
 
     private static void AddModifierUnitIfChanged(
-        List<TranslationUnit> units, string name, string? previousName, TranslationUnitType type, Ulid id)
+        List<TranslationUnit> units,
+        string name,
+        string? previousName,
+        bool wasPreviouslySkipped,
+        TranslationUnitType type,
+        Ulid id)
     {
         string normalized = TextNormalizer.Normalize(name);
-        if (normalized.Length == 0
-            || normalized.Equals(TextNormalizer.Normalize(previousName ?? ""), StringComparison.Ordinal))
+        if (normalized.Length == 0)
+            return;
+
+        if (!wasPreviouslySkipped
+            && normalized.Equals(TextNormalizer.Normalize(previousName ?? ""), StringComparison.Ordinal))
             return;
 
         units.Add(new TranslationUnit
@@ -301,6 +330,8 @@ public static class DiffEngine
 
     private static void AddPortionUnit(List<TranslationUnit> units, PortionOptionSnapshot portion, Ulid sectionId)
     {
+        if (portion.DoNotTranslate)
+            return;
         string normalized = TextNormalizer.Normalize(portion.Label);
         if (normalized.Length == 0)
             return;

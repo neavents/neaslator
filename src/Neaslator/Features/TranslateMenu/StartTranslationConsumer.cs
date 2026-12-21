@@ -103,15 +103,8 @@ public sealed class StartTranslationConsumer : IConsumer<StartTranslationCommand
                     + $"tenant {command.TenantId?.ToString() ?? "none"}). Translation cannot start.");
             }
 
-            if (_db.Database.IsNpgsql())
-            {
-                long menuLockKey = ComputeMenuAdvisoryLockKey(command.MenuId);
-                await _db.Database.ExecuteSqlInterpolatedAsync(
-                    $"SELECT pg_advisory_xact_lock({menuLockKey})",
-                    context.CancellationToken);
-            }
-
             MenuPublishSnapshot? previousSnapshotEntity = await _db.MenuPublishSnapshots
+                .AsNoTracking()
                 .FirstOrDefaultAsync(s => s.MenuId == command.MenuId, context.CancellationToken);
 
             MenuSnapshot? previousSnapshot = previousSnapshotEntity is not null
@@ -140,20 +133,17 @@ public sealed class StartTranslationConsumer : IConsumer<StartTranslationCommand
                 ? null
                 : TranslationCacheKeys.NormalizeLanguage(command.TargetLanguageCode);
 
-            List<string> plannedTargetCodes = await _db.SupportedLanguages
+            List<string> activeTargetCodes = await _db.SupportedLanguages
                 .Where(l => l.IsActive && l.Code != normalizedSourceLang)
-                .Where(l => normalizedTargetLang == null || l.Code == normalizedTargetLang)
                 .OrderBy(l => l.SortOrder)
                 .Select(l => l.Code)
                 .AsNoTracking()
                 .ToListAsync(context.CancellationToken);
-            plannedTargetCodes = plannedTargetCodes
-                .Select(TranslationCacheKeys.NormalizeLanguage)
-                .Where(languagePolicy.Permits)
-                .Distinct(StringComparer.Ordinal)
-                .ToList();
+            List<string> plannedTargetCodes = languagePolicy.FilterTargetLanguages(
+                activeTargetCodes.Select(TranslationCacheKeys.NormalizeLanguage),
+                normalizedTargetLang);
 
-            int plannedUnitCount = CollectTranslatableLookupKeys(currentSnapshot).Count;
+            int plannedUnitCount = MenuTranslationAssembler.CollectTranslatableLookupKeys(currentSnapshot).Count;
             if (plannedTargetCodes.Count > 0)
             {
                 await SafePublishStartedAsync(new MenuTranslationStartedEvent
@@ -246,37 +236,13 @@ public sealed class StartTranslationConsumer : IConsumer<StartTranslationCommand
             {
                 string snapshotJson = JsonSerializer.Serialize(snapshotToStore);
 
-                // Stamped even when nothing landed: the tenant is who may see this row, not translation progress.
-                if (previousSnapshotEntity is not null && command.TenantId is { } tenantId)
-                    previousSnapshotEntity.TenantId = tenantId;
-
-                if (!anythingLanded)
-                {
-                    snapshotActivity?.SetTag("neaslator.snapshot_action", "skipped");
-                    _logger.LogWarning(
-                        "Translation for menu {MenuId} completed no languages ({Failed} failed of {Total}); "
-                        + "leaving the previous snapshot in place so a retry still has work to do.",
-                        command.MenuId, result.FailedLanguages, result.TotalLanguages);
-                }
-                else if (previousSnapshotEntity is not null)
-                {
-                    previousSnapshotEntity.SnapshotJson = snapshotJson;
-                    previousSnapshotEntity.PublishedAt = DateTimeOffset.UtcNow;
-                    snapshotActivity?.SetTag("neaslator.snapshot_action", "updated");
-                }
-                else
-                {
-                    _db.MenuPublishSnapshots.Add(new MenuPublishSnapshot
-                    {
-                        MenuId = command.MenuId,
-                        OwnerId = command.OwnerId,
-                        TenantId = command.TenantId,
-                        SnapshotJson = snapshotJson,
-                        PublishedAt = DateTimeOffset.UtcNow
-                    });
-                    snapshotActivity?.SetTag("neaslator.snapshot_action", "created");
-                }
-                await _db.SaveChangesAsync(context.CancellationToken);
+                await PersistSnapshotInShortTransactionAsync(
+                    command,
+                    snapshotJson,
+                    anythingLanded,
+                    result,
+                    snapshotActivity,
+                    context.CancellationToken);
             }
 
             List<TranslatedMenuLanguage> translatedMenus = [];
@@ -288,127 +254,13 @@ public sealed class StartTranslationConsumer : IConsumer<StartTranslationCommand
                     .Distinct(StringComparer.Ordinal)
                     .ToList();
 
-                // Pipelined batch cache fetch for all translatable strings across all succeeded languages
-                // (replaces up to 31,000 sequential per-field lookups).
-                List<BatchCacheLookupKey> lookupKeys = CollectTranslatableLookupKeys(currentSnapshot);
+                List<BatchCacheLookupKey> lookupKeys = MenuTranslationAssembler.CollectTranslatableLookupKeys(currentSnapshot);
                 IReadOnlyDictionary<(long SourceHash, string TargetLanguageCode), CacheLookupResult> batchMap =
                     succeededLangs.Count > 0 && lookupKeys.Count > 0
                         ? await _cache.LookupBatchOrFallbackAsync(lookupKeys, normalizedSourceLang, succeededLangs, context.CancellationToken)
                         : new Dictionary<(long, string), CacheLookupResult>();
 
-                string? ResolveFromBatch(string? rawText, bool doNotTranslate, string targetLang)
-                {
-                    if (doNotTranslate || string.IsNullOrWhiteSpace(rawText))
-                        return null;
-                    string norm = TextNormalizer.Normalize(rawText.AsSpan());
-                    if (norm.Length == 0) return null;
-                    long hash = TranslationHasher.ComputeHash(norm);
-                    return batchMap.TryGetValue((hash, targetLang), out CacheLookupResult? found)
-                        ? found.Translation?.TranslatedText
-                        : null;
-                }
-
-                foreach (string targetLang in succeededLangs)
-                {
-                    string? translatedMenuName = ResolveFromBatch(currentSnapshot.Name, currentSnapshot.DoNotTranslateName, targetLang);
-                    string? translatedMenuDescription = ResolveFromBatch(currentSnapshot.Description, currentSnapshot.DoNotTranslateDescription, targetLang);
-
-                    List<TranslatedSectionData> translatedSections = [];
-                    foreach (SectionSnapshot section in currentSnapshot.Sections)
-                    {
-                        string translatedSectionName = ResolveFromBatch(section.Name, section.DoNotTranslateName, targetLang) ?? section.Name;
-                        string? translatedSectionDescription = !string.IsNullOrEmpty(section.Description)
-                            ? (section.DoNotTranslateDescription
-                                ? section.Description
-                                : ResolveFromBatch(section.Description, false, targetLang) ?? section.Description)
-                            : null;
-
-                        List<TranslatedItemData> translatedItems = [];
-                        foreach (ItemSnapshot item in section.Items)
-                        {
-                            string translatedName = ResolveFromBatch(item.Name, item.DoNotTranslateName, targetLang) ?? item.Name;
-                            string? translatedDescription = !string.IsNullOrEmpty(item.Description)
-                                ? (item.DoNotTranslateDescription
-                                    ? item.Description
-                                    : ResolveFromBatch(item.Description, false, targetLang) ?? item.Description)
-                                : null;
-
-                            IReadOnlyList<TranslatedPortionOptionData>? translatedPortions = item.Portions.Count == 0
-                                ? null
-                                : item.Portions.Select(p => new TranslatedPortionOptionData
-                                {
-                                    PortionOptionId = p.Id,
-                                    TranslatedLabel = HumanNameIn(p.HumanNames, targetLang)
-                                        ?? ResolveFromBatch(p.Label, false, targetLang)
-                                }).ToList();
-
-                            translatedItems.Add(new TranslatedItemData
-                            {
-                                ItemId = item.Id,
-                                TranslatedName = translatedName,
-                                TranslatedDescription = translatedDescription,
-                                PortionOptions = translatedPortions,
-                            });
-
-                            foreach (SubItemSnapshot subItem in item.SubItems)
-                            {
-                                string translatedSubName = ResolveFromBatch(subItem.Name, subItem.DoNotTranslateName, targetLang) ?? subItem.Name;
-                                string? translatedSubDescription = !string.IsNullOrEmpty(subItem.Description)
-                                    ? (subItem.DoNotTranslateDescription
-                                        ? subItem.Description
-                                        : ResolveFromBatch(subItem.Description, false, targetLang) ?? subItem.Description)
-                                    : null;
-
-                                translatedItems.Add(new TranslatedItemData
-                                {
-                                    ItemId = subItem.Id,
-                                    TranslatedName = translatedSubName,
-                                    TranslatedDescription = translatedSubDescription,
-                                    IsSubItem = true,
-                                });
-                            }
-                        }
-                        translatedSections.Add(new TranslatedSectionData
-                        {
-                            SectionId = section.Id,
-                            TranslatedName = translatedSectionName,
-                            TranslatedDescription = translatedSectionDescription,
-                            Items = translatedItems,
-                        });
-                    }
-
-                    List<TranslatedModifierGroupData> modifierGroups = new(currentSnapshot.ModifierGroups.Count);
-                    foreach (ModifierGroupSnapshot group in currentSnapshot.ModifierGroups)
-                    {
-                        List<TranslatedModifierOptionData> options = new(group.Options.Count);
-                        foreach (ModifierOptionSnapshot option in group.Options)
-                        {
-                            options.Add(new TranslatedModifierOptionData
-                            {
-                                OptionId = option.Id,
-                                TranslatedName = HumanNameIn(option.HumanNames, targetLang)
-                                    ?? ResolveFromBatch(option.Name, false, targetLang),
-                            });
-                        }
-
-                        modifierGroups.Add(new TranslatedModifierGroupData
-                        {
-                            GroupId = group.Id,
-                            TranslatedName = HumanNameIn(group.HumanNames, targetLang)
-                                ?? ResolveFromBatch(group.Name, false, targetLang),
-                            Options = options,
-                        });
-                    }
-
-                    translatedMenus.Add(new TranslatedMenuLanguage
-                    {
-                        LanguageCode = targetLang,
-                        TranslatedName = translatedMenuName,
-                        TranslatedDescription = translatedMenuDescription,
-                        Sections = translatedSections,
-                        ModifierGroups = modifierGroups,
-                    });
-                }
+                translatedMenus = MenuTranslationAssembler.AssembleTranslatedMenus(currentSnapshot, succeededLangs, batchMap);
                 assembleActivity?.SetTag("neaslator.assembled_languages", translatedMenus.Count);
             }
 
@@ -580,6 +432,78 @@ public sealed class StartTranslationConsumer : IConsumer<StartTranslationCommand
         }
     }
 
+    private async Task PersistSnapshotInShortTransactionAsync(
+        StartTranslationCommand command,
+        string snapshotJson,
+        bool anythingLanded,
+        TranslationPipelineResult result,
+        Activity? snapshotActivity,
+        CancellationToken ct)
+    {
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? tx = null;
+        if (_db.Database.IsNpgsql() && _db.Database.CurrentTransaction is null)
+        {
+            tx = await _db.Database.BeginTransactionAsync(ct);
+        }
+
+        try
+        {
+            if (_db.Database.IsNpgsql())
+            {
+                long menuLockKey = ComputeMenuAdvisoryLockKey(command.MenuId);
+                await _db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock({menuLockKey})",
+                    ct);
+            }
+
+            MenuPublishSnapshot? existing = await _db.MenuPublishSnapshots
+                .FirstOrDefaultAsync(s => s.MenuId == command.MenuId, ct);
+
+            if (existing is not null && command.TenantId is { } tenantId)
+                existing.TenantId = tenantId;
+
+            if (!anythingLanded)
+            {
+                snapshotActivity?.SetTag("neaslator.snapshot_action", "skipped");
+                _logger.LogWarning(
+                    "Translation for menu {MenuId} completed no languages ({Failed} failed of {Total}); "
+                    + "leaving the previous snapshot in place so a retry still has work to do.",
+                    command.MenuId, result.FailedLanguages, result.TotalLanguages);
+            }
+            else if (existing is not null)
+            {
+                existing.SnapshotJson = snapshotJson;
+                existing.PublishedAt = DateTimeOffset.UtcNow;
+                snapshotActivity?.SetTag("neaslator.snapshot_action", "updated");
+            }
+            else
+            {
+                _db.MenuPublishSnapshots.Add(new MenuPublishSnapshot
+                {
+                    MenuId = command.MenuId,
+                    OwnerId = command.OwnerId,
+                    TenantId = command.TenantId,
+                    SnapshotJson = snapshotJson,
+                    PublishedAt = DateTimeOffset.UtcNow
+                });
+                snapshotActivity?.SetTag("neaslator.snapshot_action", "created");
+            }
+
+            await _db.SaveChangesAsync(ct);
+            if (tx is not null)
+            {
+                await tx.CommitAsync(ct);
+            }
+        }
+        finally
+        {
+            if (tx is not null)
+            {
+                await tx.DisposeAsync();
+            }
+        }
+    }
+
     private async Task SafePublishStartedAsync(MenuTranslationStartedEvent startedEvent, CancellationToken ct)
     {
         if (_bus is null) return;
@@ -591,57 +515,5 @@ public sealed class StartTranslationConsumer : IConsumer<StartTranslationCommand
         {
             _logger.LogWarning(ex, "Best-effort MenuTranslationStartedEvent publish failed for menu {MenuId}", startedEvent.MenuId);
         }
-    }
-
-    private static List<BatchCacheLookupKey> CollectTranslatableLookupKeys(MenuSnapshot snapshot)
-    {
-        HashSet<long> seen = [];
-        List<BatchCacheLookupKey> keys = [];
-
-        void Add(string? raw, bool skip)
-        {
-            if (skip || string.IsNullOrWhiteSpace(raw)) return;
-            string norm = TextNormalizer.Normalize(raw.AsSpan());
-            if (norm.Length == 0) return;
-            long hash = TranslationHasher.ComputeHash(norm);
-            if (seen.Add(hash)) keys.Add(new BatchCacheLookupKey(hash, norm));
-        }
-
-        Add(snapshot.Name, snapshot.DoNotTranslateName);
-        Add(snapshot.Description, snapshot.DoNotTranslateDescription);
-
-        foreach (SectionSnapshot section in snapshot.Sections)
-        {
-            Add(section.Name, section.DoNotTranslateName);
-            Add(section.Description, section.DoNotTranslateDescription);
-            foreach (ItemSnapshot item in section.Items)
-            {
-                Add(item.Name, item.DoNotTranslateName);
-                Add(item.Description, item.DoNotTranslateDescription);
-                foreach (PortionOptionSnapshot portion in item.Portions)
-                    Add(portion.Label, false);
-                foreach (SubItemSnapshot sub in item.SubItems)
-                {
-                    Add(sub.Name, sub.DoNotTranslateName);
-                    Add(sub.Description, sub.DoNotTranslateDescription);
-                }
-            }
-        }
-
-        foreach (ModifierGroupSnapshot group in snapshot.ModifierGroups)
-        {
-            Add(group.Name, false);
-            foreach (ModifierOptionSnapshot option in group.Options)
-                Add(option.Name, false);
-        }
-
-        return keys;
-    }
-
-    private static string? HumanNameIn(IReadOnlyDictionary<string, string>? names, string languageCode)
-    {
-        if (names is null) return null;
-        if (names.TryGetValue(languageCode, out string? exact)) return exact;
-        return names.FirstOrDefault(n => string.Equals(n.Key, languageCode, StringComparison.OrdinalIgnoreCase)).Value;
     }
 }
