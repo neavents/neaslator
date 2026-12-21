@@ -350,8 +350,9 @@ public sealed class QualityUpgradeJob : BackgroundService
             {
                 snapshot = JsonSerializer.Deserialize<MenuSnapshot>(row.SnapshotJson);
             }
-            catch (JsonException)
+            catch (JsonException ex)
             {
+                _logger.LogWarning(ex, "Skipping MenuPublishSnapshot for MenuId={MenuId} during quality upgrade republish due to malformed JSON", row.MenuId);
                 continue;
             }
 

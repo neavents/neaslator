@@ -8,9 +8,9 @@ public sealed class OutboxIsolationAndStartedOrderingTests
     [Fact]
     public void EntityFrameworkOutbox_uses_read_committed_isolation_to_prevent_40001_serialization_failures()
     {
-        string programSource = File.ReadAllText(Path.Combine(SrcRoot(), "Program.cs"));
+        string messagingSource = File.ReadAllText(Path.Combine(SrcRoot(), "ServiceDefaults", "NeaslatorServiceRegistration.cs"));
 
-        programSource.Should().Contain("IsolationLevel = System.Data.IsolationLevel.ReadCommitted");
+        messagingSource.Should().Contain("IsolationLevel = System.Data.IsolationLevel.ReadCommitted");
     }
 
     [Fact]

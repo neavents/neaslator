@@ -103,6 +103,7 @@ public sealed class ModifiedFilesMutationKillTests
                 return Task.CompletedTask;
             });
         builder.Services.AddSingleton(publisher);
+        Neaslator.ServiceDefaults.NeaslatorServiceRegistration.AddNeaslatorFeatureHandlers(builder.Services);
 
         await using WebApplication app = builder.Build();
         RetryEndpoint.Map(app.MapGroup("/"));

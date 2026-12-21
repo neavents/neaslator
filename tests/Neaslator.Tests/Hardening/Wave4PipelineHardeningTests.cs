@@ -577,11 +577,11 @@ public sealed class Wave4PipelineHardeningTests
             dir = dir.Parent;
         dir.Should().NotBeNull();
 
-        string program = File.ReadAllText(Path.Combine(dir!.FullName, "src", "Neaslator", "Program.cs"));
-        program.Should().Contain("StartTranslation");
-        program.Should().Contain("if (!isStartTranslation)");
-        program.Should().Contain("AddConsumer<VenueDeletedConsumer>()");
-        program.Should().Contain("AddConsumer<OrgDeactivatedConsumer>()");
+        string registration = File.ReadAllText(Path.Combine(dir!.FullName, "src", "Neaslator", "ServiceDefaults", "NeaslatorServiceRegistration.cs"));
+        registration.Should().Contain("StartTranslation");
+        registration.Should().Contain("if (!isStartTranslation)");
+        registration.Should().Contain("AddConsumer<VenueDeletedConsumer>()");
+        registration.Should().Contain("AddConsumer<OrgDeactivatedConsumer>()");
     }
 
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler

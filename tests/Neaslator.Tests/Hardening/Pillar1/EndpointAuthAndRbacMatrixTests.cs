@@ -121,6 +121,7 @@ public sealed class EndpointAuthAndRbacMatrixTests : IAsyncLifetime
             sp.GetRequiredService<ILogger<QualityUpgradeJob>>(),
             _clock,
             sp.GetRequiredService<QualityUpgradeTracker>()));
+        Neaslator.ServiceDefaults.NeaslatorServiceRegistration.AddNeaslatorFeatureHandlers(builder.Services);
 
         _app = builder.Build();
         _app.UseMiddleware<InternalKeyMiddleware>();

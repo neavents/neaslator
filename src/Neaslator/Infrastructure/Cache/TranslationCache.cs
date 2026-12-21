@@ -44,12 +44,18 @@ public sealed class TranslationCache : ITranslationCache, IBatchTranslationCache
     private readonly IConnectionMultiplexer _garnet;
     private readonly NeaslatorDbContext _db;
     private readonly TimeProvider _timeProvider;
+    private readonly ILogger<TranslationCache>? _logger;
 
-    public TranslationCache(IConnectionMultiplexer garnet, NeaslatorDbContext dbContext, TimeProvider? timeProvider = null)
+    public TranslationCache(
+        IConnectionMultiplexer garnet,
+        NeaslatorDbContext dbContext,
+        TimeProvider? timeProvider = null,
+        ILogger<TranslationCache>? logger = null)
     {
         _garnet = garnet;
         _db = dbContext;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _logger = logger;
     }
 
     public async Task<IReadOnlyList<CacheLookupResult>> LookupAsync(
@@ -333,7 +339,10 @@ public sealed class TranslationCache : ITranslationCache, IBatchTranslationCache
                         continue;
                     }
                 }
-                catch (JsonException) { }
+                catch (JsonException ex)
+                {
+                    _logger?.LogWarning(ex, "Corrupt L1 translation cache JSON for SourceHash={SourceHash} TargetLanguage={TargetLanguage}; falling back to L2", hash, target);
+                }
             }
 
             missedHashes.Add(hash);

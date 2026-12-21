@@ -385,6 +385,7 @@ public sealed class NeaslatorAdminEndpointsTests : IDisposable
         builder.Services.AddSingleton(Substitute.For<IPublishEndpoint>());
         builder.Services.AddHostedService(sp =>
             new QualityUpgradeJob(sp.GetRequiredService<IServiceScopeFactory>(), Substitute.For<ILogger<QualityUpgradeJob>>(), _clock, sp.GetRequiredService<QualityUpgradeTracker>()));
+        Neaslator.ServiceDefaults.NeaslatorServiceRegistration.AddNeaslatorFeatureHandlers(builder.Services);
 
         await using WebApplication app = builder.Build();
         RouteGroupBuilder api = app.MapGroup("/");
